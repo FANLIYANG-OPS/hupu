@@ -1,0 +1,2 @@
+# 将浏览器复制的 Cookie 粘贴到下一行（勿提交到 Git）
+# 获取方式: F12 → Network → 任意 hupu 请求 → Request Headers → Cookie

@@ -1,0 +1,6 @@
+# GNU 工具链（需 apt install mingw-w64）
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+ar = "x86_64-w64-mingw32-ar"
+
+# MSVC 工具链由 cargo-xwin 提供，构建时使用: cargo xwin build --target x86_64-pc-windows-msvc

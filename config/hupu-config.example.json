@@ -1,0 +1,43 @@
+{
+  "cookie": "在此粘贴浏览器复制的 Cookie",
+  "auto_reply": {
+    "cookie": "",
+    "thread_url": "https://bbs.hupu.com/641054493-6.html",
+    "target_pid": "162332",
+    "messages": [
+      "急了"
+    ],
+    "interval_secs": 300,
+    "max_count": 0,
+    "rotate_messages": false,
+    "stop_on_error": true
+  },
+  "private_message": {
+    "cookie": "",
+    "target_user": "118882239",
+    "messages": [
+      "赶紧出来，想你了，别让我找不到你！"
+    ],
+    "interval_secs": 300,
+    "max_count": 0,
+    "rotate_messages": true,
+    "stop_on_error": true,
+    "device_id": "在此填写 deviceId（可从浏览器 Cookie 或抓包获取）"
+  },
+  "inbox_auto_reply": {
+    "cookie": "",
+    "tab_key": 1,
+    "messages": [
+      "你好，看到你的消息了。",
+      "在的，有什么事吗？"
+    ],
+    "poll_interval_secs": 30,
+    "rotate_messages": true,
+    "stop_on_error": false,
+    "skip_existing_on_start": true,
+    "target_puids": [
+      "118882239"
+    ]
+  },
+  "side_tab": "auto_reply"
+}
