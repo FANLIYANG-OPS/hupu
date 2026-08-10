@@ -1,3 +1,7 @@
+//! 私信（sendPm）API 与目标用户解析。
+//!
+//! 虎扑私信需要 `deviceId`；重复发送相同内容会返回 internalCode `PC060001`。
+
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -6,8 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::crawler::client::{extract_cookie_value, HupuClient};
 use crate::crawler::user::{fetch_user_profile, parse_euid};
 
+/// 私信发送接口 URL。
 const SEND_PM_URL: &str = "https://my.hupu.com/pcmapi/pc/space/v1/sendPm";
 
+/// 全局递增序号，用于 [`finalize_pm_content`] 避免内容完全相同。
 static PM_SERIAL: AtomicU64 = AtomicU64::new(1);
 
 /// 在行尾追加递增数字，避免虎扑 PC060001 重复发送拦截。
@@ -20,6 +26,7 @@ pub fn finalize_pm_content(base: &str) -> String {
     format!("{base}{n}")
 }
 
+/// 私信目标：解析后的 puid，及可选的 euid/昵称。
 #[derive(Debug, Clone)]
 pub struct PrivateMessageTarget {
     pub puid: String,
@@ -27,12 +34,14 @@ pub struct PrivateMessageTarget {
     pub nickname: Option<String>,
 }
 
+/// 私信发送成功后的接口返回摘要。
 #[derive(Debug, Clone)]
 pub struct PrivateMessageResult {
     pub message: String,
     pub msg_id: String,
 }
 
+/// 私信发送错误：重复发送或通用错误。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrivateMessageSendError {
     Duplicate,
@@ -72,12 +81,14 @@ struct ApiEnvelope {
     data: Option<Value>,
 }
 
+/// 用户输入类型：纯数字 puid 或主页 URL/euid。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UserTargetKind {
     Puid,
     Euid,
 }
 
+/// 解析用户输入为 puid 或 euid 类型。
 pub(crate) fn parse_user_target(input: &str) -> anyhow::Result<(UserTargetKind, String)> {
     let input = input.trim();
     if input.is_empty() {
@@ -94,6 +105,7 @@ pub(crate) fn parse_user_target(input: &str) -> anyhow::Result<(UserTargetKind, 
     anyhow::bail!("无法解析用户 ID，请填写 puid 或个人主页 URL/euid")
 }
 
+/// 将用户输入（puid 或 URL）解析为私信目标；euid 需额外请求用户资料换取 puid。
 pub async fn resolve_private_message_target(
     client: &HupuClient,
     input: &str,
@@ -119,6 +131,7 @@ pub async fn resolve_private_message_target(
     }
 }
 
+/// 解析 deviceId：优先使用配置值，否则从 Cookie 的 deviceId/smid 等字段读取。
 pub fn resolve_device_id(configured: &str, cookie: Option<&str>) -> String {
     let configured = configured.trim();
     if !configured.is_empty() {
@@ -136,6 +149,7 @@ pub fn resolve_device_id(configured: &str, cookie: Option<&str>) -> String {
     String::new()
 }
 
+/// 从 Cookie 的 `u=euid|puid|...` 格式中提取当前登录用户的 puid。
 pub fn parse_login_puid(cookie: &str) -> Option<String> {
     extract_cookie_value(cookie, "u").and_then(|u| {
         let part = u.split('|').nth(1)?;
@@ -147,6 +161,7 @@ pub fn parse_login_puid(cookie: &str) -> Option<String> {
     })
 }
 
+/// 发送一条私信；内容经 [`finalize_pm_content`] 处理后提交。
 pub async fn send_private_message(
     client: &HupuClient,
     target: &PrivateMessageTarget,
@@ -210,6 +225,7 @@ pub async fn send_private_message(
     Ok(parse_send_result(env))
 }
 
+/// 判断是否为虎扑「重复发送」错误（PC060001）。
 fn is_duplicate_response(internal_code: &str, msg: &str) -> bool {
     internal_code == "PC060001" || msg.contains("重复发送")
 }

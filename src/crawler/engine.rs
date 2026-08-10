@@ -1,3 +1,5 @@
+//! 帖子列表/详情抓取引擎：按页抓取列表，可选继续抓取详情。
+
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -9,7 +11,9 @@ use tokio::sync::mpsc;
 use crate::crawler::{client::HupuClient, parser};
 use crate::models::{CrawlConfig, CrawlEvent, page_url};
 
+/// 可取消的抓取任务执行器，通过 channel 向 GUI 发送 [`CrawlEvent`]。
 pub struct CrawlEngine {
+    /// 外部置位后引擎在下一检查点停止。
     cancel: Arc<AtomicBool>,
 }
 
@@ -18,6 +22,7 @@ impl CrawlEngine {
         Self { cancel }
     }
 
+    /// 执行完整抓取流程：列表分页 → 可选详情 → 发送进度/结果事件。
     pub async fn run(
         &self,
         config: CrawlConfig,

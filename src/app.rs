@@ -1,3 +1,11 @@
+//! egui 主界面：Cookie 门禁、侧栏配置、后台任务调度与日志展示。
+//!
+//! ## 架构
+//! - GUI 线程运行 egui `update` 循环
+//! - 网络/定时任务在共享 [`tokio::runtime::Runtime`] 中异步执行
+//! - 任务通过 `mpsc::UnboundedSender` 发送事件，GUI 在 `poll_*_events` 中消费
+//! - Cookie 在三类需登录功能间共用（`reply_config.cookie` 为主副本）
+
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -22,19 +30,26 @@ use crate::models::{
 };
 use crate::persistence::{self, AppPersistConfig};
 
-/// 设为 `true` 可恢复对应侧栏与功能入口。
+/// 功能开关：抓取与用户回帖查询（UI 层屏蔽，底层逻辑保留）。
 const FEATURE_CRAWL: bool = false;
 const FEATURE_USER_QUERY: bool = false;
 
+/// 左侧配置面板当前选中的功能标签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SideTab {
+    /// 帖子列表/详情抓取
     Crawl,
+    /// 楼中楼定时自动回复
     AutoReply,
+    /// 用户资料与回帖查询
     UserQuery,
+    /// 私信定时/单次发送
     PrivateMessage,
+    /// 主页消息自动回帖
     InboxAutoReply,
 }
 
+/// 根据功能开关返回默认侧栏标签。
 fn default_side_tab() -> SideTab {
     if FEATURE_CRAWL {
         SideTab::Crawl
@@ -43,6 +58,7 @@ fn default_side_tab() -> SideTab {
     }
 }
 
+/// 侧栏标签 → 持久化 JSON 中的字符串键。
 fn side_tab_to_str(tab: SideTab) -> &'static str {
     match tab {
         SideTab::Crawl => "crawl",
@@ -53,6 +69,7 @@ fn side_tab_to_str(tab: SideTab) -> &'static str {
     }
 }
 
+/// 从持久化配置恢复侧栏标签；未知值回退到自动回复。
 fn parse_side_tab(s: &str) -> SideTab {
     match s {
         "crawl" => SideTab::Crawl,
@@ -63,8 +80,12 @@ fn parse_side_tab(s: &str) -> SideTab {
     }
 }
 
+/// 应用全局状态：各功能区的配置、运行状态、事件通道与 UI 缓冲。
 pub struct HupuCrawlerApp {
+    // --- 导航 ---
     side_tab: SideTab,
+
+    // --- 抓取（FEATURE_CRAWL）---
     config: CrawlConfig,
     preset_index: usize,
     crawl_state: CrawlState,
@@ -78,7 +99,9 @@ pub struct HupuCrawlerApp {
     crawl_cancel: Arc<AtomicBool>,
     crawl_event_rx: Option<mpsc::UnboundedReceiver<CrawlEvent>>,
 
+    // --- 楼中楼自动回复 ---
     reply_config: AutoReplyConfig,
+    /// 侧栏多行文本框内容与 reply_config.messages 同步。
     reply_messages_text: String,
     reply_state: AutoReplyState,
     reply_sent: u32,
@@ -86,11 +109,13 @@ pub struct HupuCrawlerApp {
     reply_cancel: Arc<AtomicBool>,
     reply_event_rx: Option<mpsc::UnboundedReceiver<AutoReplyEvent>>,
 
+    // --- Cookie 门禁 ---
     cookie_input: String,
     cookie_ready: bool,
     cookie_error: String,
     show_cookie: bool,
 
+    // --- 用户回帖查询（FEATURE_USER_QUERY）---
     user_query_input: String,
     user_query_limit: u32,
     user_query_state: UserQueryState,
@@ -99,6 +124,7 @@ pub struct HupuCrawlerApp {
     user_query_error: String,
     user_event_rx: Option<mpsc::UnboundedReceiver<UserQueryEvent>>,
 
+    // --- 私信 ---
     pm_config: PrivateMessageConfig,
     pm_messages_text: String,
     pm_state: PrivateMessageState,
@@ -109,6 +135,7 @@ pub struct HupuCrawlerApp {
     pm_cancel: Arc<AtomicBool>,
     pm_event_rx: Option<mpsc::UnboundedReceiver<PrivateMessageEvent>>,
 
+    // --- 消息自动回复 ---
     inbox_config: InboxAutoReplyConfig,
     inbox_messages_text: String,
     inbox_target_puids_text: String,
@@ -119,6 +146,7 @@ pub struct HupuCrawlerApp {
     inbox_cancel: Arc<AtomicBool>,
     inbox_event_rx: Option<mpsc::UnboundedReceiver<InboxAutoReplyEvent>>,
 
+    /// 懒加载的 Tokio 运行时，供所有后台任务共用。
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -187,6 +215,7 @@ impl Default for HupuCrawlerApp {
 }
 
 impl HupuCrawlerApp {
+    /// 初始化字体与默认状态；若存在默认配置文件则在日志中提示。
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
         let mut app = Self::default();
@@ -200,6 +229,7 @@ impl HupuCrawlerApp {
         app
     }
 
+    /// 校验并应用 Cookie，同步到各功能配置。
     fn confirm_cookie(&mut self) {
         self.cookie_error.clear();
         match validate_hupu_cookie(&self.cookie_input) {
@@ -215,6 +245,7 @@ impl HupuCrawlerApp {
         }
     }
 
+    /// 停止所有后台任务并返回 Cookie 输入界面。
     fn reset_cookie(&mut self) {
         self.stop_crawl();
         self.stop_auto_reply();
@@ -226,6 +257,11 @@ impl HupuCrawlerApp {
         self.log("[Cookie] 请重新输入 Cookie");
     }
 
+    // -------------------------------------------------------------------------
+    // 配置持久化
+    // -------------------------------------------------------------------------
+
+    /// 将当前 UI 状态快照为可序列化的 [`AppPersistConfig`]。
     fn snapshot_persist_config(&mut self) -> AppPersistConfig {
         self.reply_config.messages = parse_message_lines(&self.reply_messages_text);
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
@@ -254,6 +290,7 @@ impl HupuCrawlerApp {
         }
     }
 
+    /// 从持久化配置恢复各字段；Cookie 有效则直接进入主界面。
     fn apply_persist_config(&mut self, config: AppPersistConfig) {
         let cookie = config.cookie.trim().to_string();
         self.cookie_input = cookie.clone();
@@ -371,6 +408,7 @@ impl HupuCrawlerApp {
         }
     }
 
+    /// Cookie 未就绪时显示的全屏门禁界面（含配置加载入口）。
     fn render_cookie_gate(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
@@ -485,6 +523,7 @@ impl HupuCrawlerApp {
             });
     }
 
+    /// 追加带时间戳的日志行，最多保留 500 条。
     fn log(&mut self, msg: &str) {
         self.logs.push(format!("[{}] {msg}", now_str()));
         if self.logs.len() > 500 {
@@ -492,6 +531,7 @@ impl HupuCrawlerApp {
         }
     }
 
+    /// 首次启动后台任务时创建多线程 Tokio 运行时。
     fn ensure_runtime(&mut self) {
         if self.runtime.is_none() {
             self.runtime = Some(
@@ -502,6 +542,10 @@ impl HupuCrawlerApp {
             );
         }
     }
+
+    // -------------------------------------------------------------------------
+    // 后台事件轮询（GUI 线程消费 mpsc 事件并更新状态）
+    // -------------------------------------------------------------------------
 
     fn poll_crawl_events(&mut self, ctx: &egui::Context) {
         let mut events = Vec::new();
@@ -879,6 +923,10 @@ impl HupuCrawlerApp {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 任务启停
+    // -------------------------------------------------------------------------
+
     fn start_crawl(&mut self) {
         if self.crawl_state == CrawlState::Running {
             return;
@@ -1216,6 +1264,11 @@ impl HupuCrawlerApp {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 侧栏与中央面板渲染
+    // -------------------------------------------------------------------------
+
+    /// 若当前标签对应功能已屏蔽，则回退到默认标签。
     fn normalize_side_tab(&mut self) {
         match self.side_tab {
             SideTab::Crawl if !FEATURE_CRAWL => self.side_tab = default_side_tab(),
@@ -1812,6 +1865,7 @@ impl HupuCrawlerApp {
 }
 
 impl eframe::App for HupuCrawlerApp {
+    /// 每帧调用：轮询事件 → 绘制面板 → 请求重绘。
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.cookie_ready {
             self.render_cookie_gate(ctx);
@@ -1910,6 +1964,7 @@ impl eframe::App for HupuCrawlerApp {
     }
 }
 
+/// 加载中文字体，避免 Windows 无 CJK 字体时乱码。
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     // 优先单字体文件；避免 .ttc 合集在部分 Win10 上解析失败
@@ -1948,6 +2003,7 @@ fn setup_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// 按字符数截断字符串（支持中文）。
 fn truncate(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -1956,6 +2012,7 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// 导出帖子列表为 CSV 文件。
 fn write_threads_csv(path: &std::path::Path, threads: &[ThreadItem]) -> anyhow::Result<()> {
     let mut w = csv::Writer::from_path(path)?;
     w.write_record(["tid", "title", "url", "lights", "replies", "board", "page"])?;
@@ -1974,6 +2031,7 @@ fn write_threads_csv(path: &std::path::Path, threads: &[ThreadItem]) -> anyhow::
     Ok(())
 }
 
+/// 导出帖子详情为 JSON 文件。
 fn write_details_json(path: &std::path::Path, details: &[ThreadDetail]) -> anyhow::Result<()> {
     let json = serde_json::to_string_pretty(details)?;
     std::fs::write(path, json)?;

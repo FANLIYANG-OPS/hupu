@@ -1,3 +1,8 @@
+//! 应用配置的 JSON 持久化。
+//!
+//! 默认保存路径 [`DEFAULT_CONFIG_PATH`]，包含 Cookie、三类功能配置及上次侧栏标签。
+//! 敏感信息（Cookie）请勿提交到版本库，已在 `.gitignore` 中排除。
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -5,14 +10,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{AutoReplyConfig, InboxAutoReplyConfig, PrivateMessageConfig};
 
+/// 默认配置文件相对路径（相对于程序工作目录）。
 pub const DEFAULT_CONFIG_PATH: &str = "config/hupu-config.json";
 
+/// 可序列化的完整应用快照，用于保存/加载用户设置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPersistConfig {
+    /// 登录 Cookie，与各子配置中的 cookie 字段保持同步。
     pub cookie: String,
+    /// 楼中楼自动回复配置。
     pub auto_reply: AutoReplyConfig,
+    /// 私信发送配置（含 deviceId）。
     pub private_message: PrivateMessageConfig,
+    /// 主页消息自动回复配置。
     pub inbox_auto_reply: InboxAutoReplyConfig,
+    /// 上次使用的侧栏标签名（如 `auto_reply`、`private_message`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_tab: Option<String>,
 }
@@ -29,14 +41,17 @@ impl Default for AppPersistConfig {
     }
 }
 
+/// 返回默认配置文件的 [`PathBuf`]。
 pub fn default_config_path() -> PathBuf {
     PathBuf::from(DEFAULT_CONFIG_PATH)
 }
 
+/// 检查默认配置文件是否已存在于磁盘。
 pub fn default_config_exists() -> bool {
     default_config_path().is_file()
 }
 
+/// 将配置写入 JSON 文件；若父目录不存在则自动创建。
 pub fn save_config(path: &Path, config: &AppPersistConfig) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -46,6 +61,7 @@ pub fn save_config(path: &Path, config: &AppPersistConfig) -> Result<()> {
     Ok(())
 }
 
+/// 从 JSON 文件读取并反序列化配置。
 pub fn load_config(path: &Path) -> Result<AppPersistConfig> {
     let data = std::fs::read_to_string(path)
         .with_context(|| format!("读取配置失败: {}", path.display()))?;
@@ -56,6 +72,7 @@ pub fn load_config(path: &Path) -> Result<AppPersistConfig> {
 mod tests {
     use super::*;
 
+    /// 验证配置经 JSON 序列化/反序列化后字段一致。
     #[test]
     fn round_trip_json() {
         let config = AppPersistConfig {
@@ -104,6 +121,7 @@ mod tests {
         assert_eq!(loaded.side_tab, config.side_tab);
     }
 
+    /// 验证文件读写流程。
     #[test]
     fn save_and_load_file() {
         let dir = std::env::temp_dir().join(format!("hupu-config-test-{}", std::process::id()));

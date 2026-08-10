@@ -1,3 +1,7 @@
+//! 主页消息提醒 API：拉取「提到我的 / 评论 / 亮了」等新消息列表。
+//!
+//! 页面 `https://my.hupu.com/message?tabKey=N` 对应不同 tabKey 的接口。
+
 use anyhow::{anyhow, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -6,6 +10,7 @@ use crate::crawler::client::HupuClient;
 use crate::crawler::private_message::parse_login_puid;
 use crate::models::InboxMessage;
 
+/// my.hupu.com 空间 API 基础路径。
 const SPACE_API: &str = "https://my.hupu.com/pcmapi/pc/space/v1";
 
 #[derive(Debug, Deserialize)]
@@ -18,14 +23,19 @@ struct ApiEnvelope {
     data: Option<Value>,
 }
 
+/// 单次消息拉取结果（仅包含 newList，不含历史 hisList）。
 #[derive(Debug, Clone)]
 pub struct InboxSnapshot {
     pub tab_name: String,
     pub new_count: u32,
     pub messages: Vec<InboxMessage>,
+    /// 分页游标，供后续翻页使用。
     pub page_str: String,
 }
 
+/// 根据 tabKey 返回 (API 方法名, 查询参数前缀, 中文标签)。
+///
+/// tabKey: 1=提到我的, 2=评论, 3=亮了/推荐
 pub fn message_tab_api(tab_key: u32) -> (&'static str, &'static str, &'static str) {
     match tab_key {
         2 => ("getReplyRemindList", "plat=2&pageStr=", "评论"),
@@ -34,14 +44,17 @@ pub fn message_tab_api(tab_key: u32) -> (&'static str, &'static str, &'static st
     }
 }
 
+/// 消息页 Referer URL。
 pub fn message_referer(tab_key: u32) -> String {
     format!("https://my.hupu.com/message?tabKey={tab_key}")
 }
 
+/// 从 Cookie 解析当前登录用户 puid。
 pub fn self_puid_from_cookie(cookie: &str) -> Result<String> {
     parse_login_puid(cookie).ok_or_else(|| anyhow!("Cookie 中缺少登录 puid（u= 字段）"))
 }
 
+/// 拉取指定 tab 的新消息列表（`page_str` 为空表示首页）。
 pub async fn fetch_inbox_messages(
     client: &HupuClient,
     tab_key: u32,
@@ -88,6 +101,7 @@ pub async fn fetch_inbox_messages(
     })
 }
 
+/// 将 API 单条提醒 JSON 转为 [`InboxMessage`]；过滤已删除、自己发的消息。
 fn parse_remind_item(item: &Value, self_puid: &str, is_new: bool) -> Option<InboxMessage> {
     let content = strip_html(
         &json_str(item, "postContent")
@@ -135,10 +149,12 @@ fn parse_remind_item(item: &Value, self_puid: &str, is_new: bool) -> Option<Inbo
     })
 }
 
+/// 消息是否具备回帖条件（新消息且 tid/pid 完整）。
 pub fn is_actionable_message(msg: &InboxMessage) -> bool {
     msg.is_new && !msg.tid.is_empty() && !msg.pid.is_empty()
 }
 
+/// 发送者 puid 是否在目标白名单内。
 pub fn matches_target_puid(from_puid: &str, targets: &[String]) -> bool {
     !targets.is_empty() && targets.iter().any(|t| t == from_puid)
 }

@@ -1,3 +1,5 @@
+//! 私信定时发送调度器：解析目标用户后按间隔循环发送。
+
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -12,6 +14,7 @@ use crate::crawler::private_message::{
 };
 use crate::models::{PrivateMessageConfig, PrivateMessageEvent};
 
+/// 定时私信任务执行器。
 pub struct PrivateMessageScheduler {
     cancel: Arc<AtomicBool>,
 }
@@ -21,6 +24,7 @@ impl PrivateMessageScheduler {
         Self { cancel }
     }
 
+    /// 主循环：解析目标 → 发送私信 → 等待；重复发送错误时跳过并继续。
     pub async fn run(
         &self,
         config: PrivateMessageConfig,

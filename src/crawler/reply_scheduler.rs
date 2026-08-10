@@ -1,3 +1,5 @@
+//! 楼中楼自动回复调度器：按间隔循环发送，支持轮播文案与次数上限。
+
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -10,6 +12,7 @@ use crate::crawler::client::HupuClient;
 use crate::crawler::reply::{create_reply, fetch_thread_meta};
 use crate::models::{AutoReplyConfig, AutoReplyEvent};
 
+/// 定时自动回复任务，可通过 [`AtomicBool`] 取消。
 pub struct ReplyScheduler {
     cancel: Arc<AtomicBool>,
 }
@@ -19,6 +22,7 @@ impl ReplyScheduler {
         Self { cancel }
     }
 
+    /// 主循环：发送回复 → 等待 interval_secs → 重复，直至达到 max_count 或被取消。
     pub async fn run(
         &self,
         config: AutoReplyConfig,

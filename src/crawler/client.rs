@@ -1,19 +1,28 @@
+//! HTTP 客户端封装：模拟浏览器请求头，支持 Cookie 与 CSRF 鉴权。
+//!
+//! 虎扑 BBS 与 my.hupu.com 空间 API 共用此客户端；需登录的操作须传入有效 Cookie。
+
 use anyhow::{Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT};
 use serde::de::DeserializeOwned;
 
+/// 模拟 Chrome 的 User-Agent，降低被识别为脚本的风险。
 const USER_AGENT_STR: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+/// 虎扑 HTTP 客户端，内置 gzip、Cookie 存储与超时设置。
 pub struct HupuClient {
     inner: reqwest::Client,
+    /// 用户登录 Cookie，写入请求头 `Cookie` 及 `csrfToken`。
     cookie: Option<String>,
 }
 
 impl HupuClient {
+    /// 创建无 Cookie 的匿名客户端（用于公开页面抓取）。
     pub fn new() -> Result<Self> {
         Self::with_cookie(None)
     }
 
+    /// 创建客户端并附带 Cookie（用于需登录的 API）。
     pub fn with_cookie(cookie: Option<String>) -> Result<Self> {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STR));
@@ -39,10 +48,12 @@ impl HupuClient {
         Ok(Self { inner, cookie })
     }
 
+    /// 返回当前绑定的 Cookie 字符串。
     pub fn cookie(&self) -> Option<&str> {
         self.cookie.as_deref()
     }
 
+    /// 构造 POST JSON 请求所需的鉴权头：Cookie、csrfToken、Origin、Referer。
     fn auth_headers(&self, referer: &str) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STR));
@@ -75,6 +86,7 @@ impl HupuClient {
         Ok(headers)
     }
 
+    /// GET 请求并返回 HTML/纯文本响应体。
     pub async fn get_text(&self, url: &str) -> Result<String> {
         let mut req = self.inner.get(url);
         if let Some(cookie) = &self.cookie {
@@ -92,6 +104,7 @@ impl HupuClient {
             .with_context(|| format!("读取响应失败: {url}"))
     }
 
+    /// GET 请求并解析 JSON 响应；自动附带 Cookie 与 CSRF。
     pub async fn get_json<T: DeserializeOwned>(&self, url: &str, referer: &str) -> Result<T> {
         let mut headers = HeaderMap::new();
         headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_STR));
@@ -141,6 +154,7 @@ impl HupuClient {
         serde_json::from_str(&text).with_context(|| format!("解析 JSON 失败: {text}"))
     }
 
+    /// POST JSON 请求体并解析响应。
     pub async fn post_json<T: DeserializeOwned>(
         &self,
         url: &str,
@@ -166,6 +180,7 @@ impl HupuClient {
     }
 }
 
+/// 从 Cookie 字符串中提取指定键的值（如 `csrfToken`、`deviceId`）。
 pub fn extract_cookie_value(cookie: &str, name: &str) -> Option<String> {
     cookie.split(';').find_map(|part| {
         let part = part.trim();
@@ -175,6 +190,7 @@ pub fn extract_cookie_value(cookie: &str, name: &str) -> Option<String> {
     })
 }
 
+/// 校验 Cookie 非空且包含虎扑登录标识（`u=` 或 `_HUPUSSOID=`）。
 pub fn validate_hupu_cookie(cookie: &str) -> Result<()> {
     let cookie = cookie.trim();
     if cookie.is_empty() {
@@ -186,6 +202,7 @@ pub fn validate_hupu_cookie(cookie: &str) -> Result<()> {
     Ok(())
 }
 
+/// 生成 Cookie 摘要（字段数量 + 是否已登录），用于 UI 展示。
 pub fn cookie_summary(cookie: &str) -> String {
     let count = cookie.split(';').filter(|p| p.contains('=')).count();
     let logged_in = cookie.contains("u=") || cookie.contains("_HUPUSSOID=");

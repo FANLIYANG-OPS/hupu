@@ -1,8 +1,16 @@
+//! 程序入口：负责渲染器选择、Windows 无显卡兼容，以及 egui 主窗口启动。
+//!
+//! 架构概览：
+//! - Linux / 开发环境：默认使用 Glow (OpenGL) 后端
+//! - Windows：优先 Wgpu (DirectX)，失败时回退 Glow；若检测到 Mesa 软件 OpenGL 则直接使用 Glow
+//! - 崩溃与启动日志写入 `hupu-crawler.log`（与 exe 同目录）
+
 mod app;
 mod crawler;
 mod models;
 mod persistence;
 
+/// 应用入口。Windows 与 non-Windows 走不同渲染器选择逻辑。
 fn main() -> eframe::Result<()> {
     install_panic_hook();
 
@@ -17,6 +25,12 @@ fn main() -> eframe::Result<()> {
     }
 }
 
+/// Windows 专用启动路径：根据环境变量、Mesa DLL、Wgpu 可用性选择渲染器。
+///
+/// 优先级：
+/// 1. `HUPU_RENDERER` 环境变量强制指定
+/// 2. exe 同目录存在 `opengl32.dll`（Mesa）→ Glow
+/// 3. 默认 Wgpu，失败回退 Glow
 #[cfg(target_os = "windows")]
 fn run_on_windows() -> eframe::Result<()> {
     let has_mesa = setup_mesa_software_gl();
@@ -64,6 +78,9 @@ fn run_on_windows() -> eframe::Result<()> {
     }
 }
 
+/// 检测 exe 同目录下的 Mesa `opengl32.dll`，并配置软件渲染环境变量。
+///
+/// 同时创建 `hupu-crawler.exe.local` 以让 Windows 优先加载同目录 DLL。
 #[cfg(target_os = "windows")]
 fn setup_mesa_software_gl() -> bool {
     let Some(dir) = std::env::current_exe()
@@ -84,6 +101,7 @@ fn setup_mesa_software_gl() -> bool {
     true
 }
 
+/// 所有渲染器均失败时在控制台打印 Mesa 安装指引。
 #[cfg(target_os = "windows")]
 fn print_no_gpu_help(err: &eframe::Error) {
     log_crash(&format!("所有渲染器均失败: {err}"));
@@ -97,6 +115,7 @@ fn print_no_gpu_help(err: &eframe::Error) {
     eprintln!("详细日志: hupu-crawler.log");
 }
 
+/// 使用指定 egui 渲染器启动原生窗口，并创建 [`app::HupuCrawlerApp`] 实例。
 fn run_with_renderer(renderer: eframe::Renderer) -> eframe::Result<()> {
     let renderer_name = match renderer {
         eframe::Renderer::Wgpu => "Wgpu",
@@ -128,6 +147,7 @@ fn run_with_renderer(renderer: eframe::Renderer) -> eframe::Result<()> {
     }
 }
 
+/// 注册全局 panic 钩子，将 panic 信息追加写入日志文件。
 fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("panic: {info}");
@@ -137,6 +157,7 @@ fn install_panic_hook() {
     }));
 }
 
+/// 追加一行带时间戳的日志到 `hupu-crawler.log`。
 fn log_crash(message: &str) {
     use std::io::Write;
     let line = format!(

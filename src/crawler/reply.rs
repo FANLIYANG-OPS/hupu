@@ -1,3 +1,5 @@
+//! 楼中楼回复 API：解析帖子元数据并调用 `createReply` 接口。
+
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -6,8 +8,10 @@ use serde_json::Value;
 use crate::crawler::client::HupuClient;
 use crate::crawler::parser;
 
+/// 虎扑 PC 端楼中楼回复接口。
 const CREATE_REPLY_URL: &str = "https://bbs.hupu.com/pcmapi/pc/bbs/v1/createReply";
 
+/// 发帖所需的帖子维度信息（从详情页 __NEXT_DATA__ 提取）。
 #[derive(Debug, Clone)]
 pub struct ThreadMeta {
     pub tid: String,
@@ -16,6 +20,7 @@ pub struct ThreadMeta {
     pub title: String,
 }
 
+/// createReply 请求体（字段名 camelCase 与接口一致）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateReplyBody {
@@ -58,12 +63,14 @@ struct CreateReplyData {
     toast_msg: Option<String>,
 }
 
+/// 回复成功后的返回信息。
 #[derive(Debug, Clone)]
 pub struct ReplyResult {
     pub pid: String,
     pub message: String,
 }
 
+/// 从帖子 URL 提取 tid（支持 `641054493-5.html` 分页格式）。
 pub fn parse_tid_from_url(url: &str) -> Result<String> {
     let re = Regex::new(r"/(\d+)(?:-\d+)?\.html").context("正则编译失败")?;
     re.captures(url)
@@ -72,6 +79,7 @@ pub fn parse_tid_from_url(url: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("无法从 URL 解析 tid: {url}"))
 }
 
+/// 请求帖子页并解析 fid、topicId 等发帖必需字段。
 pub async fn fetch_thread_meta(client: &HupuClient, thread_url: &str) -> Result<ThreadMeta> {
     let tid = parse_tid_from_url(thread_url)?;
     let url = format!("https://bbs.hupu.com/{tid}.html");
@@ -106,6 +114,9 @@ pub async fn fetch_thread_meta(client: &HupuClient, thread_url: &str) -> Result<
     })
 }
 
+/// 对指定 pid 发送楼中楼回复（引用回复）。
+///
+/// `target_pid` 为被回复楼层 ID；内容会自动包裹 `<p>` 标签。
 pub async fn create_reply(
     client: &HupuClient,
     meta: &ThreadMeta,

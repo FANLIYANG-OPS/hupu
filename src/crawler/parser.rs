@@ -1,9 +1,16 @@
+//! 虎扑 BBS 页面解析：从 HTML 内嵌 JSON 或 DOM 结构提取帖子数据。
+//!
+//! 列表页优先解析 `window.$$data`；详情页解析 `__NEXT_DATA__`（Next.js SSR 数据）。
+
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde_json::Value;
 
 use crate::models::{ReplyItem, ThreadDetail, ThreadItem, strip_html};
 
+/// 解析板块列表页，返回当前页的 [`ThreadItem`] 列表。
+///
+/// 先尝试 `window.$$data` JSON，失败则回退到正则匹配 HTML。
 pub fn parse_thread_list(html: &str, page: u32) -> Result<Vec<ThreadItem>> {
     if let Ok(items) = parse_from_embedded_data(html, page) {
         if !items.is_empty() {
@@ -13,6 +20,7 @@ pub fn parse_thread_list(html: &str, page: u32) -> Result<Vec<ThreadItem>> {
     parse_from_html_fallback(html, page)
 }
 
+/// 从 `window.$$data=` 后的 JSON 解析帖子列表。
 fn parse_from_embedded_data(html: &str, page: u32) -> Result<Vec<ThreadItem>> {
     let json_str = extract_json_after_marker(html, "window.$$data=")
         .ok_or_else(|| anyhow!("未找到 window.$$data"))?;
@@ -53,6 +61,7 @@ fn parse_from_embedded_data(html: &str, page: u32) -> Result<Vec<ThreadItem>> {
     Ok(items)
 }
 
+/// HTML 正则回退解析（当内嵌 JSON 缺失时使用）。
 fn parse_from_html_fallback(html: &str, page: u32) -> Result<Vec<ThreadItem>> {
     let re = Regex::new(
         r#"<a href="/(\d+)\.html"[^>]*>\s*<span class="t-title">([^<]*)</span></a>\s*<span class="t-lights">(\d+)亮</span>\s*<span class="t-replies">(\d+)回复</span>"#,
@@ -92,6 +101,7 @@ fn parse_from_html_fallback(html: &str, page: u32) -> Result<Vec<ThreadItem>> {
     Ok(items)
 }
 
+/// 解析帖子详情页，提取正文、元数据及回复列表。
 pub fn parse_thread_detail(html: &str, url: &str) -> Result<ThreadDetail> {
     let json_str = extract_json_after_marker(html, r#"<script id="__NEXT_DATA__" type="application/json">"#)
         .or_else(|| extract_json_after_marker(html, "__NEXT_DATA__"))
@@ -167,6 +177,7 @@ pub fn parse_thread_detail(html: &str, url: &str) -> Result<ThreadDetail> {
     })
 }
 
+/// 在 HTML 中定位 marker 后的 JSON 片段（至 `</script>` 或结尾）。
 fn extract_json_after_marker<'a>(html: &'a str, marker: &str) -> Option<&'a str> {
     let start = html.find(marker)? + marker.len();
     let rest = &html[start..];

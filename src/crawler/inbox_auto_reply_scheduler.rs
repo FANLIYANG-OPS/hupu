@@ -1,3 +1,5 @@
+//! 主页消息自动回复调度器：轮询 newList，对指定 PUID 的新消息楼中楼回帖。
+
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -14,6 +16,7 @@ use crate::crawler::inbox::{
 use crate::crawler::reply::{create_reply, ThreadMeta};
 use crate::models::{InboxAutoReplyConfig, InboxAutoReplyEvent};
 
+/// 消息自动回复后台任务。
 pub struct InboxAutoReplyScheduler {
     cancel: Arc<AtomicBool>,
 }
@@ -23,6 +26,9 @@ impl InboxAutoReplyScheduler {
         Self { cancel }
     }
 
+    /// 轮询循环：拉取新消息 → 过滤目标 PUID → createReply 回帖 → 等待 poll_interval_secs。
+    ///
+    /// 若 `skip_existing_on_start` 为 true，首次轮询仅记录已有 newList 不回复。
     pub async fn run(
         &self,
         config: InboxAutoReplyConfig,

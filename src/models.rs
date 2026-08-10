@@ -1,6 +1,12 @@
+//! 全局数据模型：抓取结果、配置、状态机与 GUI 事件类型。
+//!
+//! 可持久化的配置结构体均实现 `Serialize`/`Deserialize`；
+//! 运行时事件通过 `tokio::sync::mpsc` 从后台任务传递到 GUI。
+
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
+/// 列表页单条帖子摘要。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadItem {
     pub tid: String,
@@ -12,6 +18,7 @@ pub struct ThreadItem {
     pub page: u32,
 }
 
+/// 详情页单条回复。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplyItem {
     pub pid: String,
@@ -21,6 +28,7 @@ pub struct ReplyItem {
     pub lights: u32,
 }
 
+/// 帖子详情（含正文与回复列表）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadDetail {
     pub tid: String,
@@ -35,6 +43,7 @@ pub struct ThreadDetail {
     pub reply_items: Vec<ReplyItem>,
 }
 
+/// 抓取任务配置（板块 URL、页数、是否抓详情、请求间隔）。
 #[derive(Debug, Clone)]
 pub struct CrawlConfig {
     pub base_url: String,
@@ -56,6 +65,7 @@ impl Default for CrawlConfig {
     }
 }
 
+/// 抓取引擎向 GUI 发送的进度与结果事件。
 #[derive(Debug, Clone)]
 pub enum CrawlEvent {
     Started,
@@ -68,6 +78,7 @@ pub enum CrawlEvent {
     Stopped,
 }
 
+/// 抓取任务 UI 状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrawlState {
     Idle,
@@ -77,16 +88,19 @@ pub enum CrawlState {
     Error,
 }
 
+/// 当前时间的 `HH:MM:SS` 字符串，用于日志前缀。
 pub fn now_str() -> String {
     Local::now().format("%H:%M:%S").to_string()
 }
 
+/// 去除 HTML 标签，保留纯文本。
 pub fn strip_html(html: &str) -> String {
     regex::Regex::new(r"<[^>]+>")
         .map(|re| re.replace_all(html, "").to_string())
         .unwrap_or_else(|_| html.to_string())
 }
 
+/// 内置板块预设：(显示名, 列表页 URL)。
 pub fn board_presets() -> &'static [(&'static str, &'static str)] {
     &[
         ("步行街", "https://bbs.hupu.com/all-gambia"),
@@ -99,6 +113,7 @@ pub fn board_presets() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
+/// 根据页码生成分页 URL（第 1 页无后缀，第 N 页为 `{base}-{N}`）。
 pub fn page_url(base: &str, page: u32) -> String {
     let base = base.trim().trim_end_matches('/');
     if page <= 1 {
@@ -107,6 +122,7 @@ pub fn page_url(base: &str, page: u32) -> String {
     format!("{base}-{page}")
 }
 
+/// 用户空间资料。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserProfile {
     pub euid: String,
@@ -123,6 +139,7 @@ pub struct UserProfile {
     pub header: String,
 }
 
+/// 用户单条回帖记录。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserReplyRecord {
     pub content: String,
@@ -153,15 +170,23 @@ pub enum UserQueryEvent {
     Error { message: String },
 }
 
+/// 楼中楼自动回复配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutoReplyConfig {
     pub cookie: String,
+    /// 目标帖子 URL。
     pub thread_url: String,
+    /// 被回复楼层的 pid（楼中楼引用目标）。
     pub target_pid: String,
+    /// 回复文案列表。
     pub messages: Vec<String>,
+    /// 两次发送之间的间隔（秒）。
     pub interval_secs: u64,
+    /// 最大发送次数，0 表示不限。
     pub max_count: u32,
+    /// 是否轮播 messages 中的文案。
     pub rotate_messages: bool,
+    /// 出错时是否立即停止任务。
     pub stop_on_error: bool,
 }
 
@@ -212,15 +237,18 @@ pub enum AutoReplyEvent {
     Stopped { sent: u32 },
 }
 
+/// 私信发送配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrivateMessageConfig {
     pub cookie: String,
+    /// 目标用户：puid 或 my.hupu.com 主页 URL。
     pub target_user: String,
     pub messages: Vec<String>,
     pub interval_secs: u64,
     pub max_count: u32,
     pub rotate_messages: bool,
     pub stop_on_error: bool,
+    /// 虎扑 sendPm 接口必需的 deviceId。
     pub device_id: String,
 }
 
@@ -282,6 +310,7 @@ pub enum PrivateMessageEvent {
     Stopped { sent: u32 },
 }
 
+/// 主页消息提醒（解析后用于自动回帖）。
 #[derive(Debug, Clone)]
 pub struct InboxMessage {
     pub msg_id: String,
@@ -296,15 +325,20 @@ pub struct InboxMessage {
     pub is_new: bool,
 }
 
+/// 消息自动回复配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InboxAutoReplyConfig {
     pub cookie: String,
+    /// 消息 tab：1=提到我的, 2=评论, 3=亮了。
     pub tab_key: u32,
     pub messages: Vec<String>,
+    /// 轮询间隔（秒）。
     pub poll_interval_secs: u64,
     pub rotate_messages: bool,
     pub stop_on_error: bool,
+    /// 启动时忽略当前 newList，仅回复之后的新消息。
     pub skip_existing_on_start: bool,
+    /// 只对这些 PUID 发来的新消息自动回复。
     pub target_puids: Vec<String>,
 }
 
@@ -377,6 +411,7 @@ pub enum InboxAutoReplyEvent {
     },
 }
 
+/// 将多行文本解析为非空消息列表（忽略空行）。
 pub fn parse_message_lines(text: &str) -> Vec<String> {
     text.lines()
         .map(|l| l.trim())
@@ -385,6 +420,7 @@ pub fn parse_message_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// 解析 PUID 列表：支持换行、逗号、空格分隔的纯数字。
 pub fn parse_puid_lines(text: &str) -> Vec<String> {
     text
         .lines()

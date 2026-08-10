@@ -1,3 +1,5 @@
+//! 用户空间 API：查询用户资料与最近回帖列表。
+
 use anyhow::{anyhow, Context, Result};
 use regex::Regex;
 use serde::Deserialize;
@@ -20,6 +22,7 @@ struct ApiEnvelope {
     data: Option<Value>,
 }
 
+/// 从纯数字或 `my.hupu.com/{euid}` URL 解析 euid。
 pub fn parse_euid(input: &str) -> Result<String> {
     let input = input.trim();
     if input.chars().all(|c| c.is_ascii_digit()) && input.len() >= 10 {
@@ -32,6 +35,7 @@ pub fn parse_euid(input: &str) -> Result<String> {
         .ok_or_else(|| anyhow!("无法从输入解析 euid: {input}"))
 }
 
+/// 获取用户基本资料（昵称、puid、发帖数等）。
 pub async fn fetch_user_profile(client: &HupuClient, euid: &str) -> Result<UserProfile> {
     let url = format!("{SPACE_BASE}/getUserInfo?euid={euid}");
     let referer = format!("https://my.hupu.com/{euid}");
@@ -46,6 +50,7 @@ pub async fn fetch_user_profile(client: &HupuClient, euid: &str) -> Result<UserP
     parse_user_profile(euid, &data)
 }
 
+/// 获取用户最近回帖；依次尝试多个 API 端点直到成功（需登录 Cookie）。
 pub async fn fetch_user_replies(
     client: &HupuClient,
     euid: &str,
