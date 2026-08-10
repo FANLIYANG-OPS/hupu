@@ -39,5 +39,19 @@
       "118882239"
     ]
   },
-  "side_tab": "auto_reply"
+  "pm_auto_reply": {
+    "cookie": "",
+    "device_id": "在此填写 deviceId",
+    "messages": [
+      "收到了，马上回你。"
+    ],
+    "poll_interval_secs": 5,
+    "rotate_messages": true,
+    "stop_on_error": false,
+    "skip_existing_on_start": true,
+    "target_puids": [
+      "118882239"
+    ]
+  },
+  "side_tab": "pm_auto_reply"
 }

@@ -411,6 +411,86 @@ pub enum InboxAutoReplyEvent {
     },
 }
 
+/// 私信监听自动回复配置（可持久化）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PmAutoReplyConfig {
+    pub cookie: String,
+    pub device_id: String,
+    pub messages: Vec<String>,
+    /// 轮询间隔（秒），默认较短以实现尽快回复。
+    pub poll_interval_secs: u64,
+    pub rotate_messages: bool,
+    pub stop_on_error: bool,
+    /// 启动时忽略当前已有私信，仅回复之后的新消息。
+    pub skip_existing_on_start: bool,
+    /// 监听这些 PUID 发来的私信（默认 118882239）。
+    pub target_puids: Vec<String>,
+}
+
+impl Default for PmAutoReplyConfig {
+    fn default() -> Self {
+        Self {
+            cookie: String::new(),
+            device_id: PrivateMessageConfig::default().device_id,
+            messages: vec![
+                "收到了，马上回你。".to_string(),
+                "在的，有什么事？".to_string(),
+                "看到私信了。".to_string(),
+            ],
+            poll_interval_secs: 5,
+            rotate_messages: true,
+            stop_on_error: false,
+            skip_existing_on_start: true,
+            target_puids: vec!["118882239".to_string()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PmAutoReplyState {
+    Idle,
+    Running,
+    Stopping,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub enum PmAutoReplyEvent {
+    Started,
+    PollOk {
+        new_messages: u32,
+        replied: u32,
+    },
+    NewPm {
+        from_puid: String,
+        from_nickname: String,
+        content: String,
+        msg_id: String,
+    },
+    ReplySent {
+        to_puid: String,
+        content: String,
+        pm_msg_id: String,
+        total: u32,
+    },
+    SkippedExisting {
+        count: u32,
+    },
+    DuplicateSkipped {
+        content: String,
+    },
+    Waiting {
+        secs: u64,
+    },
+    Error {
+        message: String,
+    },
+    Stopped {
+        sent: u32,
+    },
+}
+
 /// 将多行文本解析为非空消息列表（忽略空行）。
 pub fn parse_message_lines(text: &str) -> Vec<String> {
     text.lines()

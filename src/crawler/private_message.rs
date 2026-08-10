@@ -197,7 +197,7 @@ pub async fn send_private_message(
         .euid
         .as_deref()
         .map(|e| format!("https://my.hupu.com/{e}"))
-        .unwrap_or_else(|| "https://my.hupu.com/".to_string());
+        .unwrap_or_else(|| "https://my.hupu.com/personalMessage".to_string());
 
     let body = SendPmBody {
         content: content.to_string(),

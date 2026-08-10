@@ -6,6 +6,8 @@
 //! - [`engine`]：帖子列表/详情抓取调度
 //! - [`reply`]：楼中楼回复 API（createReply）
 //! - [`reply_scheduler`]：定时自动回复循环
+//! - [`pm_inbox`]：私信会话记录 API
+//! - [`pm_auto_reply_scheduler`]：监听指定 PUID 私信并自动回复
 //! - [`private_message`]：私信 sendPm API
 //! - [`private_message_scheduler`]：定时私信循环
 //! - [`inbox`]：主页消息提醒 API（提到/评论/亮了）
@@ -17,6 +19,8 @@ pub mod engine;
 pub mod inbox;
 pub mod inbox_auto_reply_scheduler;
 pub mod parser;
+pub mod pm_auto_reply_scheduler;
+pub mod pm_inbox;
 pub mod private_message;
 pub mod private_message_scheduler;
 pub mod reply;

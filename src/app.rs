@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 use crate::crawler::client::{cookie_summary, validate_hupu_cookie, HupuClient};
 use crate::crawler::engine::CrawlEngine;
 use crate::crawler::inbox_auto_reply_scheduler::InboxAutoReplyScheduler;
+use crate::crawler::pm_auto_reply_scheduler::PmAutoReplyScheduler;
 use crate::crawler::private_message::{resolve_private_message_target, send_private_message, PrivateMessageSendError};
 use crate::crawler::private_message_scheduler::PrivateMessageScheduler;
 use crate::crawler::reply_scheduler::ReplyScheduler;
@@ -25,7 +26,8 @@ use crate::models::{
     board_presets, now_str, parse_message_lines, parse_puid_lines, AutoReplyConfig, AutoReplyEvent, AutoReplyState,
     CrawlConfig, CrawlEvent, CrawlState, InboxAutoReplyConfig, InboxAutoReplyEvent,
     InboxAutoReplyState, PrivateMessageConfig, PrivateMessageEvent,
-    PrivateMessageState, ThreadDetail, ThreadItem, UserProfile, UserQueryEvent,
+    PrivateMessageState, PmAutoReplyConfig, PmAutoReplyEvent, PmAutoReplyState,
+    ThreadDetail, ThreadItem, UserProfile, UserQueryEvent,
     UserQueryState, UserReplyRecord,
 };
 use crate::persistence::{self, AppPersistConfig};
@@ -45,7 +47,9 @@ enum SideTab {
     UserQuery,
     /// 私信定时/单次发送
     PrivateMessage,
-    /// 主页消息自动回帖
+    /// 监听指定 PUID 私信并立即自动回复
+    PmAutoReply,
+    /// 主页消息楼中楼自动回复
     InboxAutoReply,
 }
 
@@ -65,6 +69,7 @@ fn side_tab_to_str(tab: SideTab) -> &'static str {
         SideTab::AutoReply => "auto_reply",
         SideTab::UserQuery => "user_query",
         SideTab::PrivateMessage => "private_message",
+        SideTab::PmAutoReply => "pm_auto_reply",
         SideTab::InboxAutoReply => "inbox_auto_reply",
     }
 }
@@ -75,6 +80,7 @@ fn parse_side_tab(s: &str) -> SideTab {
         "crawl" => SideTab::Crawl,
         "user_query" => SideTab::UserQuery,
         "private_message" => SideTab::PrivateMessage,
+        "pm_auto_reply" => SideTab::PmAutoReply,
         "inbox_auto_reply" => SideTab::InboxAutoReply,
         _ => SideTab::AutoReply,
     }
@@ -135,6 +141,16 @@ pub struct HupuCrawlerApp {
     pm_cancel: Arc<AtomicBool>,
     pm_event_rx: Option<mpsc::UnboundedReceiver<PrivateMessageEvent>>,
 
+    // --- 私信监听自动回复 ---
+    pm_ar_config: PmAutoReplyConfig,
+    pm_ar_messages_text: String,
+    pm_ar_target_puids_text: String,
+    pm_ar_state: PmAutoReplyState,
+    pm_ar_sent: u32,
+    pm_ar_wait_secs: u64,
+    pm_ar_cancel: Arc<AtomicBool>,
+    pm_ar_event_rx: Option<mpsc::UnboundedReceiver<PmAutoReplyEvent>>,
+
     // --- 消息自动回复 ---
     inbox_config: InboxAutoReplyConfig,
     inbox_messages_text: String,
@@ -156,6 +172,9 @@ impl Default for HupuCrawlerApp {
         let reply_messages_text = reply_config.messages.join("\n");
         let pm_config = PrivateMessageConfig::default();
         let pm_messages_text = pm_config.messages.join("\n");
+        let pm_ar_config = PmAutoReplyConfig::default();
+        let pm_ar_messages_text = pm_ar_config.messages.join("\n");
+        let pm_ar_target_puids_text = pm_ar_config.target_puids.join("\n");
         let inbox_config = InboxAutoReplyConfig::default();
         let inbox_messages_text = inbox_config.messages.join("\n");
         let inbox_target_puids_text = inbox_config.target_puids.join("\n");
@@ -200,6 +219,14 @@ impl Default for HupuCrawlerApp {
             pm_target_nickname: String::new(),
             pm_cancel: Arc::new(AtomicBool::new(false)),
             pm_event_rx: None,
+            pm_ar_config,
+            pm_ar_messages_text,
+            pm_ar_target_puids_text,
+            pm_ar_state: PmAutoReplyState::Idle,
+            pm_ar_sent: 0,
+            pm_ar_wait_secs: 0,
+            pm_ar_cancel: Arc::new(AtomicBool::new(false)),
+            pm_ar_event_rx: None,
             inbox_config,
             inbox_messages_text,
             inbox_target_puids_text,
@@ -237,6 +264,7 @@ impl HupuCrawlerApp {
                 let cookie = self.cookie_input.trim().to_string();
                 self.reply_config.cookie = cookie.clone();
                 self.pm_config.cookie = cookie.clone();
+                self.pm_ar_config.cookie = cookie.clone();
                 self.inbox_config.cookie = cookie.clone();
                 self.cookie_ready = true;
                 self.log(&format!("[Cookie] 已设置 ({})", cookie_summary(&cookie)));
@@ -250,6 +278,7 @@ impl HupuCrawlerApp {
         self.stop_crawl();
         self.stop_auto_reply();
         self.stop_private_message();
+        self.stop_pm_auto_reply();
         self.stop_inbox_auto_reply();
         self.cookie_ready = false;
         self.cookie_input = self.reply_config.cookie.clone();
@@ -267,6 +296,8 @@ impl HupuCrawlerApp {
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
         self.inbox_config.messages = parse_message_lines(&self.inbox_messages_text);
         self.inbox_config.target_puids = parse_puid_lines(&self.inbox_target_puids_text);
+        self.pm_ar_config.messages = parse_message_lines(&self.pm_ar_messages_text);
+        self.pm_ar_config.target_puids = parse_puid_lines(&self.pm_ar_target_puids_text);
 
         let cookie = if self.cookie_ready {
             self.reply_config.cookie.trim().to_string()
@@ -280,12 +311,15 @@ impl HupuCrawlerApp {
         private_message.cookie = cookie.clone();
         let mut inbox_auto_reply = self.inbox_config.clone();
         inbox_auto_reply.cookie = cookie.clone();
+        let mut pm_auto_reply = self.pm_ar_config.clone();
+        pm_auto_reply.cookie = cookie.clone();
 
         AppPersistConfig {
             cookie,
             auto_reply,
             private_message,
             inbox_auto_reply,
+            pm_auto_reply,
             side_tab: Some(side_tab_to_str(self.side_tab).to_string()),
         }
     }
@@ -307,6 +341,11 @@ impl HupuCrawlerApp {
         self.inbox_config.cookie = cookie.clone();
         self.inbox_messages_text = self.inbox_config.messages.join("\n");
         self.inbox_target_puids_text = self.inbox_config.target_puids.join("\n");
+
+        self.pm_ar_config = config.pm_auto_reply;
+        self.pm_ar_config.cookie = cookie.clone();
+        self.pm_ar_messages_text = self.pm_ar_config.messages.join("\n");
+        self.pm_ar_target_puids_text = self.pm_ar_config.target_puids.join("\n");
 
         if let Some(tab) = config.side_tab {
             self.side_tab = parse_side_tab(&tab);
@@ -846,6 +885,85 @@ impl HupuCrawlerApp {
         }
     }
 
+    fn poll_pm_ar_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(rx) = &mut self.pm_ar_event_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                PmAutoReplyEvent::Started => {
+                    self.pm_ar_state = PmAutoReplyState::Running;
+                    self.pm_ar_sent = 0;
+                    self.log("[私信监听] 已启动");
+                }
+                PmAutoReplyEvent::PollOk {
+                    new_messages,
+                    replied,
+                } => {
+                    if new_messages > 0 || replied > 0 {
+                        self.log(&format!(
+                            "[私信监听] 轮询：新消息 {new_messages} 条，已回复 {replied} 条"
+                        ));
+                    }
+                }
+                PmAutoReplyEvent::NewPm {
+                    from_puid,
+                    from_nickname,
+                    content,
+                    msg_id,
+                } => {
+                    let nick = if from_nickname.is_empty() {
+                        from_puid.clone()
+                    } else {
+                        from_nickname
+                    };
+                    self.log(&format!(
+                        "[私信监听] 收到 #{msg_id} 来自 {nick}(puid={from_puid}): 「{content}」"
+                    ));
+                }
+                PmAutoReplyEvent::ReplySent {
+                    to_puid,
+                    content,
+                    pm_msg_id,
+                    total,
+                } => {
+                    self.pm_ar_sent = total;
+                    self.log(&format!(
+                        "[私信监听] 已回复 #{total} → {to_puid} msgId={pm_msg_id} 「{content}」"
+                    ));
+                }
+                PmAutoReplyEvent::SkippedExisting { count } => {
+                    self.log(&format!(
+                        "[私信监听] 启动时已忽略 {count} 条现有私信（仅回复之后的新消息）"
+                    ));
+                }
+                PmAutoReplyEvent::DuplicateSkipped { content } => {
+                    self.log(&format!(
+                        "[私信监听] 跳过重复内容: 「{content}」"
+                    ));
+                }
+                PmAutoReplyEvent::Waiting { secs } => {
+                    self.pm_ar_wait_secs = secs;
+                }
+                PmAutoReplyEvent::Error { message } => {
+                    self.log(&format!("[私信监听] 错误: {message}"));
+                    self.pm_ar_state = PmAutoReplyState::Error;
+                }
+                PmAutoReplyEvent::Stopped { sent } => {
+                    self.pm_ar_state = PmAutoReplyState::Done;
+                    self.pm_ar_sent = sent;
+                    self.log(&format!("[私信监听] 已停止，共回复 {sent} 条"));
+                }
+            }
+        }
+        if self.pm_ar_state == PmAutoReplyState::Running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
     fn start_user_query(&mut self) {
         if self.user_query_state == UserQueryState::Loading {
             return;
@@ -1238,6 +1356,61 @@ impl HupuCrawlerApp {
         }
     }
 
+    fn start_pm_auto_reply(&mut self) {
+        if self.pm_ar_state == PmAutoReplyState::Running {
+            return;
+        }
+        self.pm_ar_config.cookie = self.reply_config.cookie.clone();
+        self.pm_ar_config.messages = parse_message_lines(&self.pm_ar_messages_text);
+        self.pm_ar_config.target_puids = parse_puid_lines(&self.pm_ar_target_puids_text);
+        if self.pm_ar_config.device_id.trim().is_empty() {
+            self.pm_ar_config.device_id = self.pm_config.device_id.clone();
+        }
+        if self.pm_ar_config.cookie.trim().is_empty() {
+            self.log("[私信监听] 请先填写 Cookie");
+            return;
+        }
+        if self.pm_ar_config.target_puids.is_empty() {
+            self.log("[私信监听] 请填写至少一个监听 PUID");
+            return;
+        }
+        if self.pm_ar_config.messages.is_empty() {
+            self.log("[私信监听] 请填写至少一条自动回复内容");
+            return;
+        }
+        if self.pm_ar_config.device_id.trim().is_empty() {
+            self.log("[私信监听] 请填写 deviceId（可复用「私信」标签中的配置）");
+            return;
+        }
+        self.ensure_runtime();
+        self.pm_ar_cancel.store(false, Ordering::Relaxed);
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.pm_ar_event_rx = Some(rx);
+        let config = self.pm_ar_config.clone();
+        let cancel = Arc::clone(&self.pm_ar_cancel);
+        self.runtime.as_ref().unwrap().spawn(async move {
+            let scheduler = PmAutoReplyScheduler::new(cancel);
+            if let Err(e) = scheduler.run(config, tx.clone()).await {
+                let _ = tx.send(PmAutoReplyEvent::Error {
+                    message: format!("调度异常: {e}"),
+                });
+            }
+        });
+        self.pm_ar_state = PmAutoReplyState::Running;
+        self.log(&format!(
+            "[私信监听] 监听 PUID: {}，间隔 {}s",
+            self.pm_ar_config.target_puids.join(", "),
+            self.pm_ar_config.poll_interval_secs
+        ));
+    }
+
+    fn stop_pm_auto_reply(&mut self) {
+        if self.pm_ar_state == PmAutoReplyState::Running {
+            self.pm_ar_cancel.store(true, Ordering::Relaxed);
+            self.pm_ar_state = PmAutoReplyState::Stopping;
+        }
+    }
+
     fn export_threads_csv(&self) {
         if self.threads.is_empty() {
             return;
@@ -1288,6 +1461,7 @@ impl HupuCrawlerApp {
                 ui.selectable_value(&mut self.side_tab, SideTab::UserQuery, "用户回帖");
             }
             ui.selectable_value(&mut self.side_tab, SideTab::PrivateMessage, "私信");
+            ui.selectable_value(&mut self.side_tab, SideTab::PmAutoReply, "私信监听");
             ui.selectable_value(&mut self.side_tab, SideTab::InboxAutoReply, "消息回复");
         });
         ui.separator();
@@ -1296,6 +1470,7 @@ impl HupuCrawlerApp {
             SideTab::AutoReply => self.render_reply_panel(ui),
             SideTab::UserQuery if FEATURE_USER_QUERY => self.render_user_query_panel(ui),
             SideTab::PrivateMessage => self.render_pm_panel(ui),
+            SideTab::PmAutoReply => self.render_pm_ar_panel(ui),
             SideTab::InboxAutoReply => self.render_inbox_panel(ui),
             _ => self.render_reply_panel(ui),
         }
@@ -1638,6 +1813,94 @@ impl HupuCrawlerApp {
         }
     }
 
+    fn render_pm_ar_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("私信监听回复");
+        ui.label(
+            egui::RichText::new("监听指定 PUID 发来的私信，收到后立即 sendPm 回复")
+                .weak()
+                .size(11.0),
+        );
+
+        ui.label("监听 PUID（每行一个，默认 118882239）:");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.pm_ar_target_puids_text)
+                .desired_width(f32::INFINITY)
+                .desired_rows(2)
+                .hint_text("118882239"),
+        );
+
+        ui.label("deviceId（与发送私信相同）:");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.pm_ar_config.device_id)
+                .desired_width(f32::INFINITY)
+                .desired_rows(2),
+        );
+        if ui.button("从「私信」配置复制 deviceId").clicked() {
+            self.pm_ar_config.device_id = self.pm_config.device_id.clone();
+        }
+
+        ui.label("自动回复内容（每行一条，行尾自动加序号）:");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.pm_ar_messages_text)
+                .desired_width(f32::INFINITY)
+                .desired_rows(6),
+        );
+
+        ui.horizontal(|ui| {
+            ui.label("轮询间隔(秒):");
+            ui.add(egui::Slider::new(&mut self.pm_ar_config.poll_interval_secs, 3..=60));
+        });
+        ui.checkbox(&mut self.pm_ar_config.rotate_messages, "轮换多条回复");
+        ui.checkbox(
+            &mut self.pm_ar_config.skip_existing_on_start,
+            "启动时忽略已有私信（仅回复之后的新消息）",
+        );
+        ui.checkbox(
+            &mut self.pm_ar_config.stop_on_error,
+            "出错时停止",
+        );
+
+        ui.add_space(8.0);
+        let running = self.pm_ar_state == PmAutoReplyState::Running;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!running, |ui| {
+                if ui.button("▶ 开始监听").clicked() {
+                    self.start_pm_auto_reply();
+                }
+            });
+            ui.add_enabled_ui(running, |ui| {
+                if ui.button("■ 停止").clicked() {
+                    self.stop_pm_auto_reply();
+                }
+            });
+        });
+
+        ui.separator();
+        ui.label(format!("状态: {:?}", self.pm_ar_state));
+        ui.label(format!("已自动回复: {} 条", self.pm_ar_sent));
+        if self.pm_ar_wait_secs > 0 && running {
+            ui.label(format!("下次轮询: ~{}s", self.pm_ar_wait_secs));
+        }
+    }
+
+    fn render_pm_ar_central(&mut self, ui: &mut egui::Ui) {
+        ui.heading("私信监听说明");
+        ui.label("监听 my.hupu.com 私信会话，当指定 PUID（如 118882239）发来新私信时，立即用 sendPm 回复。");
+        ui.add_space(8.0);
+        ui.label("接口：GET personalMessage + POST pm/getPmDetail / sendPm（需登录 Cookie + deviceId）");
+        ui.label("默认轮询 5 秒，可在左侧调短以实现更快响应。");
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("与「消息回复」不同：本功能回复的是私信，不是楼中楼。")
+                .color(egui::Color32::from_rgb(80, 160, 80)),
+        );
+        if self.pm_ar_state == PmAutoReplyState::Running {
+            ui.separator();
+            ui.spinner();
+            ui.label("私信监听运行中…");
+        }
+    }
+
     fn render_inbox_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("消息自动回复");
         ui.label(
@@ -1880,6 +2143,7 @@ impl eframe::App for HupuCrawlerApp {
             self.poll_user_query_events(ctx);
         }
         self.poll_pm_events(ctx);
+        self.poll_pm_ar_events(ctx);
         self.poll_inbox_events(ctx);
 
         self.normalize_side_tab();
@@ -1892,6 +2156,7 @@ impl eframe::App for HupuCrawlerApp {
                     Some("自动回复"),
                     FEATURE_USER_QUERY.then_some("用户回帖"),
                     Some("私信"),
+                    Some("私信监听"),
                     Some("消息回复"),
                 ]
                 .into_iter()
@@ -1946,6 +2211,8 @@ impl eframe::App for HupuCrawlerApp {
                 self.render_user_query_central(ui);
             } else if self.side_tab == SideTab::PrivateMessage {
                 self.render_pm_central(ui);
+            } else if self.side_tab == SideTab::PmAutoReply {
+                self.render_pm_ar_central(ui);
             } else if self.side_tab == SideTab::InboxAutoReply {
                 self.render_inbox_central(ui);
             } else {

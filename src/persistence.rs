@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::models::{AutoReplyConfig, InboxAutoReplyConfig, PrivateMessageConfig};
+use crate::models::{AutoReplyConfig, InboxAutoReplyConfig, PmAutoReplyConfig, PrivateMessageConfig};
 
 /// 默认配置文件相对路径（相对于程序工作目录）。
 pub const DEFAULT_CONFIG_PATH: &str = "config/hupu-config.json";
@@ -24,6 +24,9 @@ pub struct AppPersistConfig {
     pub private_message: PrivateMessageConfig,
     /// 主页消息自动回复配置。
     pub inbox_auto_reply: InboxAutoReplyConfig,
+    /// 私信监听自动回复配置。
+    #[serde(default)]
+    pub pm_auto_reply: PmAutoReplyConfig,
     /// 上次使用的侧栏标签名（如 `auto_reply`、`private_message`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_tab: Option<String>,
@@ -36,6 +39,7 @@ impl Default for AppPersistConfig {
             auto_reply: AutoReplyConfig::default(),
             private_message: PrivateMessageConfig::default(),
             inbox_auto_reply: InboxAutoReplyConfig::default(),
+            pm_auto_reply: PmAutoReplyConfig::default(),
             side_tab: None,
         }
     }
@@ -108,6 +112,7 @@ mod tests {
                 target_puids: vec!["118882239".to_string()],
             },
             side_tab: Some("private_message".to_string()),
+            pm_auto_reply: PmAutoReplyConfig::default(),
         };
 
         let json = serde_json::to_string_pretty(&config).unwrap();
@@ -118,6 +123,7 @@ mod tests {
         assert_eq!(loaded.auto_reply, config.auto_reply);
         assert_eq!(loaded.private_message, config.private_message);
         assert_eq!(loaded.inbox_auto_reply, config.inbox_auto_reply);
+        assert_eq!(loaded.pm_auto_reply.target_puids, config.pm_auto_reply.target_puids);
         assert_eq!(loaded.side_tab, config.side_tab);
     }
 
