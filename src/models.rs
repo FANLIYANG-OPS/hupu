@@ -153,7 +153,7 @@ pub enum UserQueryEvent {
     Error { message: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutoReplyConfig {
     pub cookie: String,
     pub thread_url: String,
@@ -212,7 +212,7 @@ pub enum AutoReplyEvent {
     Stopped { sent: u32 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrivateMessageConfig {
     pub cookie: String,
     pub target_user: String,
@@ -296,7 +296,7 @@ pub struct InboxMessage {
     pub is_new: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InboxAutoReplyConfig {
     pub cookie: String,
     pub tab_key: u32,

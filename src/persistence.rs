@@ -7,7 +7,7 @@ use crate::models::{AutoReplyConfig, InboxAutoReplyConfig, PrivateMessageConfig}
 
 pub const DEFAULT_CONFIG_PATH: &str = "config/hupu-config.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPersistConfig {
     pub cookie: String,
     pub auto_reply: AutoReplyConfig,
@@ -95,7 +95,13 @@ mod tests {
 
         let json = serde_json::to_string_pretty(&config).unwrap();
         let loaded: AppPersistConfig = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded, config);
+        let loaded_json = serde_json::to_string_pretty(&loaded).unwrap();
+        assert_eq!(loaded_json, json);
+        assert_eq!(loaded.cookie, config.cookie);
+        assert_eq!(loaded.auto_reply, config.auto_reply);
+        assert_eq!(loaded.private_message, config.private_message);
+        assert_eq!(loaded.inbox_auto_reply, config.inbox_auto_reply);
+        assert_eq!(loaded.side_tab, config.side_tab);
     }
 
     #[test]
