@@ -97,7 +97,13 @@ pub struct HupuCrawlerApp {
     crawl_state: CrawlState,
     threads: Vec<ThreadItem>,
     details: Vec<ThreadDetail>,
-    logs: Vec<String>,
+    /// 全局日志（Cookie、配置、启动提示等）。
+    global_logs: Vec<String>,
+    /// 各功能板块独立运行日志。
+    reply_logs: Vec<String>,
+    pm_logs: Vec<String>,
+    pm_ar_logs: Vec<String>,
+    inbox_logs: Vec<String>,
     progress_message: String,
     progress_current: u32,
     progress_total: u32,
@@ -185,7 +191,11 @@ impl Default for HupuCrawlerApp {
             crawl_state: CrawlState::Idle,
             threads: Vec::new(),
             details: Vec::new(),
-            logs: Vec::new(),
+            global_logs: Vec::new(),
+            reply_logs: Vec::new(),
+            pm_logs: Vec::new(),
+            pm_ar_logs: Vec::new(),
+            inbox_logs: Vec::new(),
             progress_message: String::new(),
             progress_current: 0,
             progress_total: 0,
@@ -246,9 +256,9 @@ impl HupuCrawlerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
         let mut app = Self::default();
-        app.log("虎扑爬虫已启动，请先输入 Cookie。");
+        app.log_global("虎扑爬虫已启动，请先输入 Cookie。");
         if persistence::default_config_exists() {
-            app.log(&format!(
+            app.log_global(&format!(
                 "[配置] 检测到默认配置文件: {}，可点击「加载默认配置」恢复",
                 persistence::default_config_path().display()
             ));
@@ -267,7 +277,7 @@ impl HupuCrawlerApp {
                 self.pm_ar_config.cookie = cookie.clone();
                 self.inbox_config.cookie = cookie.clone();
                 self.cookie_ready = true;
-                self.log(&format!("[Cookie] 已设置 ({})", cookie_summary(&cookie)));
+                self.log_global(&format!("[Cookie] 已设置 ({})", cookie_summary(&cookie)));
             }
             Err(e) => self.cookie_error = e.to_string(),
         }
@@ -283,7 +293,7 @@ impl HupuCrawlerApp {
         self.cookie_ready = false;
         self.cookie_input = self.reply_config.cookie.clone();
         self.cookie_error.clear();
-        self.log("[Cookie] 请重新输入 Cookie");
+        self.log_global("[Cookie] 请重新输入 Cookie");
     }
 
     // -------------------------------------------------------------------------
@@ -362,7 +372,7 @@ impl HupuCrawlerApp {
             Ok(()) => {
                 self.cookie_ready = true;
                 self.cookie_error.clear();
-                self.log(&format!(
+                self.log_global(&format!(
                     "[配置] Cookie 有效 ({})",
                     cookie_summary(&cookie)
                 ));
@@ -370,7 +380,7 @@ impl HupuCrawlerApp {
             Err(e) => {
                 self.cookie_ready = false;
                 self.cookie_error = e.to_string();
-                self.log("[配置] 已加载，Cookie 无效，请修正后确认");
+                self.log_global("[配置] 已加载，Cookie 无效，请修正后确认");
             }
         }
     }
@@ -378,8 +388,8 @@ impl HupuCrawlerApp {
     fn save_config_to_path(&mut self, path: &std::path::Path) {
         let config = self.snapshot_persist_config();
         match persistence::save_config(path, &config) {
-            Ok(()) => self.log(&format!("[配置] 已保存到 {}", path.display())),
-            Err(e) => self.log(&format!("[配置] 保存失败: {e}")),
+            Ok(()) => self.log_global(&format!("[配置] 已保存到 {}", path.display())),
+            Err(e) => self.log_global(&format!("[配置] 保存失败: {e}")),
         }
     }
 
@@ -387,9 +397,9 @@ impl HupuCrawlerApp {
         match persistence::load_config(path) {
             Ok(config) => {
                 self.apply_persist_config(config);
-                self.log(&format!("[配置] 已从 {} 加载", path.display()));
+                self.log_global(&format!("[配置] 已从 {} 加载", path.display()));
             }
-            Err(e) => self.log(&format!("[配置] 加载失败: {e}")),
+            Err(e) => self.log_global(&format!("[配置] 加载失败: {e}")),
         }
     }
 
@@ -398,7 +408,7 @@ impl HupuCrawlerApp {
         if path.is_file() {
             self.load_config_from_path(&path);
         } else {
-            self.log(&format!(
+            self.log_global(&format!(
                 "[配置] 默认配置文件不存在: {}",
                 path.display()
             ));
@@ -558,15 +568,45 @@ impl HupuCrawlerApp {
             .default_height(160.0)
             .resizable(true)
             .show(ctx, |ui| {
-                self.render_log_panel(ui);
+                self.render_log_panel(ui, true);
             });
     }
 
     /// 追加带时间戳的日志行，最多保留 500 条。
-    fn log(&mut self, msg: &str) {
-        self.logs.push(format!("[{}] {msg}", now_str()));
-        if self.logs.len() > 500 {
-            self.logs.drain(0..100);
+    fn push_log(logs: &mut Vec<String>, msg: &str) {
+        logs.push(format!("[{}] {msg}", now_str()));
+        if logs.len() > 500 {
+            logs.drain(0..100);
+        }
+    }
+
+    fn log_global(&mut self, msg: &str) {
+        Self::push_log(&mut self.global_logs, msg);
+    }
+
+    fn log_reply(&mut self, msg: &str) {
+        Self::push_log(&mut self.reply_logs, msg);
+    }
+
+    fn log_pm(&mut self, msg: &str) {
+        Self::push_log(&mut self.pm_logs, msg);
+    }
+
+    fn log_pm_ar(&mut self, msg: &str) {
+        Self::push_log(&mut self.pm_ar_logs, msg);
+    }
+
+    fn log_inbox(&mut self, msg: &str) {
+        Self::push_log(&mut self.inbox_logs, msg);
+    }
+
+    fn current_log_panel_mut(&mut self) -> (&'static str, &mut Vec<String>) {
+        match self.side_tab {
+            SideTab::AutoReply => ("自动回复", &mut self.reply_logs),
+            SideTab::PrivateMessage => ("私信", &mut self.pm_logs),
+            SideTab::PmAutoReply => ("私信监听", &mut self.pm_ar_logs),
+            SideTab::InboxAutoReply => ("消息回复", &mut self.inbox_logs),
+            _ => ("全局", &mut self.global_logs),
         }
     }
 
@@ -597,7 +637,7 @@ impl HupuCrawlerApp {
             match ev {
                 CrawlEvent::Started => {
                     self.crawl_state = CrawlState::Running;
-                    self.log("[抓取] 开始…");
+                    self.log_global("[抓取] 开始…");
                 }
                 CrawlEvent::Progress {
                     page,
@@ -610,23 +650,23 @@ impl HupuCrawlerApp {
                 }
                 CrawlEvent::Thread(item) => self.threads.push(item),
                 CrawlEvent::Detail(detail) => self.details.push(detail),
-                CrawlEvent::Log { message } => self.log(&format!("[抓取] {message}")),
+                CrawlEvent::Log { message } => self.log_global(&format!("[抓取] {message}")),
                 CrawlEvent::Finished {
                     thread_count,
                     detail_count,
                 } => {
                     self.crawl_state = CrawlState::Done;
-                    self.log(&format!(
+                    self.log_global(&format!(
                         "[抓取] 完成：列表 {thread_count} 条，详情 {detail_count} 条"
                     ));
                 }
                 CrawlEvent::Error { message } => {
-                    self.log(&format!("[抓取] 错误: {message}"));
+                    self.log_global(&format!("[抓取] 错误: {message}"));
                     self.crawl_state = CrawlState::Error;
                 }
                 CrawlEvent::Stopped => {
                     self.crawl_state = CrawlState::Done;
-                    self.log("[抓取] 已停止");
+                    self.log_global("[抓取] 已停止");
                 }
             }
         }
@@ -647,10 +687,10 @@ impl HupuCrawlerApp {
                 AutoReplyEvent::Started => {
                     self.reply_state = AutoReplyState::Running;
                     self.reply_sent = 0;
-                    self.log("[回复] 定时任务启动");
+                    self.log_reply("[回复] 定时任务启动");
                 }
                 AutoReplyEvent::Progress { content, message } => {
-                    self.log(&format!("[回复] {message} → 「{content}」"));
+                    self.log_reply(&format!("[回复] {message} → 「{content}」"));
                 }
                 AutoReplyEvent::Sent {
                     content,
@@ -659,30 +699,30 @@ impl HupuCrawlerApp {
                     message,
                 } => {
                     self.reply_sent = total;
-                    self.log(&format!(
+                    self.log_reply(&format!(
                         "[回复] 成功 #{total} pid={new_pid} 「{content}」 ({message})"
                     ));
                 }
                 AutoReplyEvent::Waiting { secs, next_content } => {
                     self.reply_wait_secs = secs;
-                    self.log(&format!(
+                    self.log_reply(&format!(
                         "[回复] 等待 {secs}s，下次内容: 「{next_content}」"
                     ));
                 }
-                AutoReplyEvent::Log { message } => self.log(&format!("[回复] {message}")),
+                AutoReplyEvent::Log { message } => self.log_reply(&format!("[回复] {message}")),
                 AutoReplyEvent::Finished { sent } => {
                     self.reply_state = AutoReplyState::Done;
                     self.reply_sent = sent;
-                    self.log(&format!("[回复] 已完成，共发送 {sent} 条"));
+                    self.log_reply(&format!("[回复] 已完成，共发送 {sent} 条"));
                 }
                 AutoReplyEvent::Error { message } => {
-                    self.log(&format!("[回复] 错误: {message}"));
+                    self.log_reply(&format!("[回复] 错误: {message}"));
                     self.reply_state = AutoReplyState::Error;
                 }
                 AutoReplyEvent::Stopped { sent } => {
                     self.reply_state = AutoReplyState::Done;
                     self.reply_sent = sent;
-                    self.log(&format!("[回复] 已停止，已发送 {sent} 条"));
+                    self.log_reply(&format!("[回复] 已停止，已发送 {sent} 条"));
                 }
             }
         }
@@ -705,14 +745,14 @@ impl HupuCrawlerApp {
                     self.user_profile = None;
                     self.user_replies.clear();
                     self.user_query_error.clear();
-                    self.log("[用户] 查询中…");
+                    self.log_global("[用户] 查询中…");
                 }
                 UserQueryEvent::Done { profile, replies } => {
                     self.user_query_state = UserQueryState::Done;
                     self.user_profile = Some(profile.clone());
                     self.user_replies = replies.clone();
                     self.user_query_error.clear();
-                    self.log(&format!(
+                    self.log_global(&format!(
                         "[用户] {} 回帖 {} 条（展示 {} 条）",
                         profile.nickname,
                         profile.bbs_post_count,
@@ -722,7 +762,7 @@ impl HupuCrawlerApp {
                 UserQueryEvent::Error { message } => {
                     self.user_query_state = UserQueryState::Error;
                     self.user_query_error = message.clone();
-                    self.log(&format!("[用户] 错误: {message}"));
+                    self.log_global(&format!("[用户] 错误: {message}"));
                 }
             }
         }
@@ -745,16 +785,16 @@ impl HupuCrawlerApp {
                     self.pm_sent = 0;
                     self.pm_target_puid.clear();
                     self.pm_target_nickname.clear();
-                    self.log("[私信] 任务启动");
+                    self.log_pm("[私信] 任务启动");
                 }
                 PrivateMessageEvent::TargetResolved { puid, nickname } => {
                     self.pm_target_puid = puid.clone();
                     self.pm_target_nickname = nickname.clone().unwrap_or_default();
                     let nick = nickname.unwrap_or_else(|| "?".to_string());
-                    self.log(&format!("[私信] 目标用户: {nick} (puid={puid})"));
+                    self.log_pm(&format!("[私信] 目标用户: {nick} (puid={puid})"));
                 }
                 PrivateMessageEvent::Progress { content, message } => {
-                    self.log(&format!("[私信] {message} → 「{content}」"));
+                    self.log_pm(&format!("[私信] {message} → 「{content}」"));
                 }
                 PrivateMessageEvent::Sent {
                     content,
@@ -763,34 +803,34 @@ impl HupuCrawlerApp {
                     message,
                 } => {
                     self.pm_sent = total;
-                    self.log(&format!(
+                    self.log_pm(&format!(
                         "[私信] 成功 #{total} msgId={msg_id} 「{content}」 ({message})"
                     ));
                 }
                 PrivateMessageEvent::Waiting { secs, next_content } => {
                     self.pm_wait_secs = secs;
-                    self.log(&format!(
+                    self.log_pm(&format!(
                         "[私信] 等待 {secs}s，下次内容: 「{next_content}」"
                     ));
                 }
                 PrivateMessageEvent::Finished { sent } => {
                     self.pm_state = PrivateMessageState::Done;
                     self.pm_sent = sent;
-                    self.log(&format!("[私信] 已完成，共发送 {sent} 条"));
+                    self.log_pm(&format!("[私信] 已完成，共发送 {sent} 条"));
                 }
                 PrivateMessageEvent::Error { message } => {
-                    self.log(&format!("[私信] 错误: {message}"));
+                    self.log_pm(&format!("[私信] 错误: {message}"));
                     self.pm_state = PrivateMessageState::Error;
                 }
                 PrivateMessageEvent::DuplicateSkipped { content } => {
-                    self.log(&format!(
+                    self.log_pm(&format!(
                         "[私信] 跳过重复内容: 「{content}」（接口正常，请换文案或稍后再发）"
                     ));
                 }
                 PrivateMessageEvent::Stopped { sent } => {
                     self.pm_state = PrivateMessageState::Done;
                     self.pm_sent = sent;
-                    self.log(&format!("[私信] 已停止，已发送 {sent} 条"));
+                    self.log_pm(&format!("[私信] 已停止，已发送 {sent} 条"));
                 }
             }
         }
@@ -812,15 +852,15 @@ impl HupuCrawlerApp {
                     self.inbox_state = InboxAutoReplyState::Running;
                     self.inbox_sent = 0;
                     self.inbox_self_puid.clear();
-                    self.log("[消息] 自动回复监控已启动");
+                    self.log_inbox("[消息] 自动回复监控已启动");
                 }
                 InboxAutoReplyEvent::SelfResolved { puid, nickname } => {
                     self.inbox_self_puid = puid.clone();
                     let nick = nickname.unwrap_or_else(|| "?".to_string());
-                    self.log(&format!("[消息] 当前账号 puid={puid} ({nick})"));
+                    self.log_inbox(&format!("[消息] 当前账号 puid={puid} ({nick})"));
                 }
                 InboxAutoReplyEvent::PollOk { candidates, .. } => {
-                    self.log(&format!(
+                    self.log_inbox(&format!(
                         "[消息] 轮询完成：newList 待回帖 {candidates} 条"
                     ));
                 }
@@ -835,7 +875,7 @@ impl HupuCrawlerApp {
                     } else {
                         from_nickname
                     };
-                    self.log(&format!(
+                    self.log_inbox(&format!(
                         "[消息] 新消息 #{msg_id} 来自 {nick}: 「{content}」"
                     ));
                 }
@@ -846,12 +886,12 @@ impl HupuCrawlerApp {
                     total,
                 } => {
                     self.inbox_sent = total;
-                    self.log(&format!(
+                    self.log_inbox(&format!(
                         "[消息] 已自动回帖 #{total} → {to_puid} pid={new_pid} 「{content}」"
                     ));
                 }
                 InboxAutoReplyEvent::SkippedExisting { count } => {
-                    self.log(&format!(
+                    self.log_inbox(&format!(
                         "[消息] 启动时已忽略 {count} 条当前 newList（仅监控后续新消息）"
                     ));
                 }
@@ -864,19 +904,19 @@ impl HupuCrawlerApp {
                     } else {
                         from_nickname
                     };
-                    self.log(&format!("[消息] 跳过非目标用户 {nick} (puid={from_puid})"));
+                    self.log_inbox(&format!("[消息] 跳过非目标用户 {nick} (puid={from_puid})"));
                 }
                 InboxAutoReplyEvent::Waiting { secs } => {
                     self.inbox_wait_secs = secs;
                 }
                 InboxAutoReplyEvent::Error { message } => {
-                    self.log(&format!("[消息] 错误: {message}"));
+                    self.log_inbox(&format!("[消息] 错误: {message}"));
                     self.inbox_state = InboxAutoReplyState::Error;
                 }
                 InboxAutoReplyEvent::Stopped { sent } => {
                     self.inbox_state = InboxAutoReplyState::Done;
                     self.inbox_sent = sent;
-                    self.log(&format!("[消息] 已停止，共自动回复 {sent} 条"));
+                    self.log_inbox(&format!("[消息] 已停止，共自动回复 {sent} 条"));
                 }
             }
         }
@@ -897,14 +937,14 @@ impl HupuCrawlerApp {
                 PmAutoReplyEvent::Started => {
                     self.pm_ar_state = PmAutoReplyState::Running;
                     self.pm_ar_sent = 0;
-                    self.log("[私信监听] 已启动");
+                    self.log_pm_ar("[私信监听] 已启动");
                 }
                 PmAutoReplyEvent::PollOk {
                     new_messages,
                     replied,
                 } => {
                     if new_messages > 0 || replied > 0 {
-                        self.log(&format!(
+                        self.log_pm_ar(&format!(
                             "[私信监听] 轮询：新消息 {new_messages} 条，已回复 {replied} 条"
                         ));
                     }
@@ -920,7 +960,7 @@ impl HupuCrawlerApp {
                     } else {
                         from_nickname
                     };
-                    self.log(&format!(
+                    self.log_pm_ar(&format!(
                         "[私信监听] 收到 #{msg_id} 来自 {nick}(puid={from_puid}): 「{content}」"
                     ));
                 }
@@ -931,17 +971,17 @@ impl HupuCrawlerApp {
                     total,
                 } => {
                     self.pm_ar_sent = total;
-                    self.log(&format!(
+                    self.log_pm_ar(&format!(
                         "[私信监听] 已回复 #{total} → {to_puid} msgId={pm_msg_id} 「{content}」"
                     ));
                 }
                 PmAutoReplyEvent::SkippedExisting { count } => {
-                    self.log(&format!(
+                    self.log_pm_ar(&format!(
                         "[私信监听] 启动时已忽略 {count} 条现有私信（仅回复之后的新消息）"
                     ));
                 }
                 PmAutoReplyEvent::DuplicateSkipped { content } => {
-                    self.log(&format!(
+                    self.log_pm_ar(&format!(
                         "[私信监听] 跳过重复内容: 「{content}」"
                     ));
                 }
@@ -949,13 +989,13 @@ impl HupuCrawlerApp {
                     self.pm_ar_wait_secs = secs;
                 }
                 PmAutoReplyEvent::Error { message } => {
-                    self.log(&format!("[私信监听] 错误: {message}"));
+                    self.log_pm_ar(&format!("[私信监听] 错误: {message}"));
                     self.pm_ar_state = PmAutoReplyState::Error;
                 }
                 PmAutoReplyEvent::Stopped { sent } => {
                     self.pm_ar_state = PmAutoReplyState::Done;
                     self.pm_ar_sent = sent;
-                    self.log(&format!("[私信监听] 已停止，共回复 {sent} 条"));
+                    self.log_pm_ar(&format!("[私信监听] 已停止，共回复 {sent} 条"));
                 }
             }
         }
@@ -971,7 +1011,7 @@ impl HupuCrawlerApp {
         let euid = match parse_euid(&self.user_query_input) {
             Ok(v) => v,
             Err(e) => {
-                self.log(&format!("[用户] {e}"));
+                self.log_global(&format!("[用户] {e}"));
                 self.user_query_state = UserQueryState::Error;
                 self.user_query_error = e.to_string();
                 return;
@@ -979,7 +1019,7 @@ impl HupuCrawlerApp {
         };
         let cookie = self.reply_config.cookie.trim().to_string();
         if cookie.is_empty() {
-            self.log("[用户] Cookie 未设置");
+            self.log_global("[用户] Cookie 未设置");
             self.user_query_state = UserQueryState::Error;
             self.user_query_error = "Cookie 未设置".to_string();
             return;
@@ -1082,11 +1122,11 @@ impl HupuCrawlerApp {
         }
         self.reply_config.messages = parse_message_lines(&self.reply_messages_text);
         if self.reply_config.cookie.trim().is_empty() {
-            self.log("[回复] 请先填写 Cookie");
+            self.log_reply("[回复] 请先填写 Cookie");
             return;
         }
         if self.reply_config.messages.is_empty() {
-            self.log("[回复] 请填写至少一条回复内容");
+            self.log_reply("[回复] 请填写至少一条回复内容");
             return;
         }
         self.ensure_runtime();
@@ -1104,7 +1144,7 @@ impl HupuCrawlerApp {
             }
         });
         self.reply_state = AutoReplyState::Running;
-        self.log(&format!(
+        self.log_reply(&format!(
             "[回复] 目标 pid={} 间隔 {}s",
             self.reply_config.target_pid, self.reply_config.interval_secs
         ));
@@ -1120,24 +1160,24 @@ impl HupuCrawlerApp {
     fn save_cookie_to_file(&mut self) {
         let cookie = self.reply_config.cookie.trim();
         if cookie.is_empty() {
-            self.log("[回复] Cookie 为空，未保存");
+            self.log_reply("[回复] Cookie 为空，未保存");
             return;
         }
         std::fs::create_dir_all("config").ok();
         match std::fs::write("config/cookie.txt", cookie) {
-            Ok(()) => self.log("[回复] Cookie 已保存到 config/cookie.txt"),
-            Err(e) => self.log(&format!("[回复] 保存失败: {e}")),
+            Ok(()) => self.log_reply("[回复] Cookie 已保存到 config/cookie.txt"),
+            Err(e) => self.log_reply(&format!("[回复] 保存失败: {e}")),
         }
     }
 
     fn send_once(&mut self) {
         self.reply_config.messages = parse_message_lines(&self.reply_messages_text);
         if self.reply_config.cookie.trim().is_empty() || self.reply_config.messages.is_empty() {
-            self.log("[回复] Cookie 或内容为空");
+            self.log_reply("[回复] Cookie 或内容为空");
             return;
         }
         if self.reply_state == AutoReplyState::Running {
-            self.log("[回复] 定时任务运行中，请先停止");
+            self.log_reply("[回复] 定时任务运行中，请先停止");
             return;
         }
         self.ensure_runtime();
@@ -1192,15 +1232,15 @@ impl HupuCrawlerApp {
         self.pm_config.cookie = self.reply_config.cookie.clone();
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
         if self.pm_config.cookie.trim().is_empty() {
-            self.log("[私信] 请先填写 Cookie");
+            self.log_pm("[私信] 请先填写 Cookie");
             return;
         }
         if self.pm_config.target_user.trim().is_empty() {
-            self.log("[私信] 请填写目标用户 ID");
+            self.log_pm("[私信] 请填写目标用户 ID");
             return;
         }
         if self.pm_config.messages.is_empty() {
-            self.log("[私信] 请填写至少一条私信内容");
+            self.log_pm("[私信] 请填写至少一条私信内容");
             return;
         }
         self.ensure_runtime();
@@ -1218,7 +1258,7 @@ impl HupuCrawlerApp {
             }
         });
         self.pm_state = PrivateMessageState::Running;
-        self.log(&format!(
+        self.log_pm(&format!(
             "[私信] 目标 {} 间隔 {}s",
             self.pm_config.target_user, self.pm_config.interval_secs
         ));
@@ -1235,15 +1275,15 @@ impl HupuCrawlerApp {
         self.pm_config.cookie = self.reply_config.cookie.clone();
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
         if self.pm_config.cookie.trim().is_empty() || self.pm_config.messages.is_empty() {
-            self.log("[私信] Cookie 或内容为空");
+            self.log_pm("[私信] Cookie 或内容为空");
             return;
         }
         if self.pm_config.target_user.trim().is_empty() {
-            self.log("[私信] 请填写目标用户 ID");
+            self.log_pm("[私信] 请填写目标用户 ID");
             return;
         }
         if self.pm_state == PrivateMessageState::Running {
-            self.log("[私信] 定时任务运行中，请先停止");
+            self.log_pm("[私信] 定时任务运行中，请先停止");
             return;
         }
         self.ensure_runtime();
@@ -1310,15 +1350,15 @@ impl HupuCrawlerApp {
         self.inbox_config.messages = parse_message_lines(&self.inbox_messages_text);
         self.inbox_config.target_puids = parse_puid_lines(&self.inbox_target_puids_text);
         if self.inbox_config.cookie.trim().is_empty() {
-            self.log("[消息] 请先填写 Cookie");
+            self.log_inbox("[消息] 请先填写 Cookie");
             return;
         }
         if self.inbox_config.target_puids.is_empty() {
-            self.log("[消息] 请填写至少一个目标 PUID");
+            self.log_inbox("[消息] 请填写至少一个目标 PUID");
             return;
         }
         if self.inbox_config.messages.is_empty() {
-            self.log("[消息] 请填写至少一条自动回复内容");
+            self.log_inbox("[消息] 请填写至少一条自动回复内容");
             return;
         }
         self.ensure_runtime();
@@ -1336,7 +1376,7 @@ impl HupuCrawlerApp {
             }
         });
         self.inbox_state = InboxAutoReplyState::Running;
-        self.log(&format!(
+        self.log_inbox(&format!(
             "[消息] 监控 {} (tabKey={})，目标 PUID: {}，间隔 {}s",
             match self.inbox_config.tab_key {
                 2 => "评论",
@@ -1367,19 +1407,19 @@ impl HupuCrawlerApp {
             self.pm_ar_config.device_id = self.pm_config.device_id.clone();
         }
         if self.pm_ar_config.cookie.trim().is_empty() {
-            self.log("[私信监听] 请先填写 Cookie");
+            self.log_pm_ar("[私信监听] 请先填写 Cookie");
             return;
         }
         if self.pm_ar_config.target_puids.is_empty() {
-            self.log("[私信监听] 请填写至少一个监听 PUID");
+            self.log_pm_ar("[私信监听] 请填写至少一个监听 PUID");
             return;
         }
         if self.pm_ar_config.messages.is_empty() {
-            self.log("[私信监听] 请填写至少一条自动回复内容");
+            self.log_pm_ar("[私信监听] 请填写至少一条自动回复内容");
             return;
         }
         if self.pm_ar_config.device_id.trim().is_empty() {
-            self.log("[私信监听] 请填写 deviceId（可复用「私信」标签中的配置）");
+            self.log_pm_ar("[私信监听] 请填写 deviceId（可复用「私信」标签中的配置）");
             return;
         }
         self.ensure_runtime();
@@ -1397,7 +1437,7 @@ impl HupuCrawlerApp {
             }
         });
         self.pm_ar_state = PmAutoReplyState::Running;
-        self.log(&format!(
+        self.log_pm_ar(&format!(
             "[私信监听] 监听 PUID: {}，间隔 {}s",
             self.pm_ar_config.target_puids.join(", "),
             self.pm_ar_config.poll_interval_secs
@@ -2109,18 +2149,24 @@ impl HupuCrawlerApp {
         });
     }
 
-    fn render_log_panel(&mut self, ui: &mut egui::Ui) {
+    fn render_log_panel(&mut self, ui: &mut egui::Ui, use_global: bool) {
+        let (title, logs) = if use_global {
+            ("全局", &mut self.global_logs)
+        } else {
+            let (title, logs) = self.current_log_panel_mut();
+            (title, logs)
+        };
         ui.horizontal(|ui| {
-            ui.heading("运行日志");
+            ui.heading(format!("运行日志 · {title}"));
             if ui.button("清空").clicked() {
-                self.logs.clear();
+                logs.clear();
             }
         });
         egui::ScrollArea::vertical()
             .max_height(180.0)
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                for line in &self.logs {
+                for line in logs.iter() {
                     ui.label(egui::RichText::new(line).monospace().size(12.0));
                 }
             });
@@ -2203,7 +2249,7 @@ impl eframe::App for HupuCrawlerApp {
             .default_height(200.0)
             .resizable(true)
             .show(ctx, |ui| {
-                self.render_log_panel(ui);
+                self.render_log_panel(ui, false);
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
