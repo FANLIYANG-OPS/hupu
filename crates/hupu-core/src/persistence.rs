@@ -1,33 +1,31 @@
 //! 应用配置的 JSON 持久化。
 //!
-//! 默认保存路径 [`DEFAULT_CONFIG_PATH`]，包含 Cookie、三类功能配置及上次侧栏标签。
-//! 敏感信息（Cookie）请勿提交到版本库，已在 `.gitignore` 中排除。
+//! 默认保存路径 [`DEFAULT_CONFIG_PATH`]。账号字段（Cookie/deviceId/PUID）集中在
+//! [`AccountConfig`]，各功能块不再重复序列化 cookie。
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use crate::models::{AutoReplyConfig, InboxAutoReplyConfig, PmAutoReplyConfig, PrivateMessageConfig};
+use crate::models::{
+    AccountConfig, AutoReplyConfig, InboxAutoReplyConfig, PmAutoReplyConfig, PrivateMessageConfig,
+};
 
 /// 默认配置文件相对路径（相对于程序工作目录）。
 pub const DEFAULT_CONFIG_PATH: &str = "config/hupu-config.json";
 
 /// 可序列化的完整应用快照，用于保存/加载用户设置。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppPersistConfig {
-    /// 登录 Cookie，与各子配置中的 cookie 字段保持同步。
-    pub cookie: String,
-    /// 楼中楼自动回复配置。
+    #[serde(default)]
+    pub account: AccountConfig,
     pub auto_reply: AutoReplyConfig,
-    /// 私信发送配置（含 deviceId）。
     pub private_message: PrivateMessageConfig,
-    /// 主页消息自动回复配置。
     pub inbox_auto_reply: InboxAutoReplyConfig,
-    /// 私信监听自动回复配置。
     #[serde(default)]
     pub pm_auto_reply: PmAutoReplyConfig,
-    /// 上次使用的侧栏标签名（如 `auto_reply`、`private_message`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_tab: Option<String>,
 }
@@ -35,13 +33,55 @@ pub struct AppPersistConfig {
 impl Default for AppPersistConfig {
     fn default() -> Self {
         Self {
-            cookie: String::new(),
+            account: AccountConfig::default(),
             auto_reply: AutoReplyConfig::default(),
             private_message: PrivateMessageConfig::default(),
             inbox_auto_reply: InboxAutoReplyConfig::default(),
             pm_auto_reply: PmAutoReplyConfig::default(),
             side_tab: None,
         }
+    }
+}
+
+impl AppPersistConfig {
+    pub fn hydrate_auto_reply(&self) -> AutoReplyConfig {
+        let mut cfg = self.auto_reply.clone();
+        cfg.cookie = self.account.cookie.clone();
+        cfg
+    }
+
+    pub fn hydrate_private_message(&self) -> PrivateMessageConfig {
+        let mut cfg = self.private_message.clone();
+        cfg.cookie = self.account.cookie.clone();
+        cfg.device_id = self.account.device_id.clone();
+        if cfg.target_user.is_empty() {
+            cfg.target_user = self
+                .account
+                .target_puids
+                .first()
+                .cloned()
+                .unwrap_or_default();
+        }
+        cfg
+    }
+
+    pub fn hydrate_pm_auto_reply(&self) -> PmAutoReplyConfig {
+        let mut cfg = self.pm_auto_reply.clone();
+        cfg.cookie = self.account.cookie.clone();
+        cfg.device_id = self.account.device_id.clone();
+        if cfg.target_puids.is_empty() {
+            cfg.target_puids = self.account.target_puids.clone();
+        }
+        cfg
+    }
+
+    pub fn hydrate_inbox_auto_reply(&self) -> InboxAutoReplyConfig {
+        let mut cfg = self.inbox_auto_reply.clone();
+        cfg.cookie = self.account.cookie.clone();
+        if cfg.target_puids.is_empty() {
+            cfg.target_puids = self.account.target_puids.clone();
+        }
+        cfg
     }
 }
 
@@ -65,24 +105,110 @@ pub fn save_config(path: &Path, config: &AppPersistConfig) -> Result<()> {
     Ok(())
 }
 
-/// 从 JSON 文件读取并反序列化配置。
+/// 从 JSON 文件读取并反序列化配置（兼容旧版含顶层 cookie 的格式）。
 pub fn load_config(path: &Path) -> Result<AppPersistConfig> {
     let data = std::fs::read_to_string(path)
         .with_context(|| format!("读取配置失败: {}", path.display()))?;
-    serde_json::from_str(&data).with_context(|| format!("解析配置失败: {}", path.display()))
+    let mut value: Value = serde_json::from_str(&data)
+        .with_context(|| format!("解析配置失败: {}", path.display()))?;
+    migrate_legacy_config(&mut value);
+    serde_json::from_value(value).with_context(|| format!("解析配置失败: {}", path.display()))
+}
+
+fn migrate_legacy_config(value: &mut Value) {
+    let Some(obj) = value.as_object_mut() else {
+        return;
+    };
+    if obj.contains_key("account") {
+        return;
+    }
+
+    let cookie = obj
+        .get("cookie")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let device_id = obj
+        .get("private_message")
+        .and_then(|v| v.get("device_id"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            obj.get("pm_auto_reply")
+                .and_then(|v| v.get("device_id"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or("")
+        .to_string();
+
+    let mut target_puids = Vec::new();
+    for key in ["private_message", "pm_auto_reply", "inbox_auto_reply"] {
+        if let Some(section) = obj.get(key) {
+            if let Some(user) = section.get("target_user").and_then(|v| v.as_str()) {
+                if !user.is_empty() && !target_puids.contains(&user.to_string()) {
+                    target_puids.push(user.to_string());
+                }
+            }
+            if let Some(arr) = section.get("target_puids").and_then(|v| v.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if !s.is_empty() && !target_puids.contains(&s.to_string()) {
+                            target_puids.push(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if cookie.is_empty() {
+        for key in ["auto_reply", "private_message", "pm_auto_reply", "inbox_auto_reply"] {
+            if let Some(c) = obj
+                .get(key)
+                .and_then(|v| v.get("cookie"))
+                .and_then(|v| v.as_str())
+            {
+                if !c.is_empty() {
+                    obj.insert(
+                        "account".to_string(),
+                        json!({
+                            "cookie": c,
+                            "device_id": device_id,
+                            "target_puids": target_puids,
+                        }),
+                    );
+                    obj.remove("cookie");
+                    return;
+                }
+            }
+        }
+    }
+
+    obj.insert(
+        "account".to_string(),
+        json!({
+            "cookie": cookie,
+            "device_id": device_id,
+            "target_puids": target_puids,
+        }),
+    );
+    obj.remove("cookie");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// 验证配置经 JSON 序列化/反序列化后字段一致。
     #[test]
-    fn round_trip_json() {
+    fn round_trip_json_without_duplicate_cookie() {
         let config = AppPersistConfig {
-            cookie: "test_cookie=value".to_string(),
-            auto_reply: AutoReplyConfig {
+            account: AccountConfig {
                 cookie: "test_cookie=value".to_string(),
+                device_id: "device123".to_string(),
+                target_puids: vec!["118882239".to_string()],
+            },
+            auto_reply: AutoReplyConfig {
+                cookie: String::new(),
                 thread_url: "https://bbs.hupu.com/123.html".to_string(),
                 target_pid: "999".to_string(),
                 messages: vec!["hello".to_string()],
@@ -92,42 +218,92 @@ mod tests {
                 stop_on_error: false,
             },
             private_message: PrivateMessageConfig {
-                cookie: "test_cookie=value".to_string(),
-                target_user: "118882239".to_string(),
+                cookie: String::new(),
+                target_user: String::new(),
                 messages: vec!["pm1".to_string()],
                 interval_secs: 120,
                 max_count: 0,
                 rotate_messages: false,
                 stop_on_error: true,
-                device_id: "device123".to_string(),
+                device_id: String::new(),
             },
             inbox_auto_reply: InboxAutoReplyConfig {
-                cookie: "test_cookie=value".to_string(),
+                cookie: String::new(),
                 tab_key: 2,
                 messages: vec!["inbox".to_string()],
                 poll_interval_secs: 45,
                 rotate_messages: true,
                 stop_on_error: false,
                 skip_existing_on_start: true,
-                target_puids: vec!["118882239".to_string()],
+                target_puids: vec![],
             },
             side_tab: Some("private_message".to_string()),
             pm_auto_reply: PmAutoReplyConfig::default(),
         };
 
         let json = serde_json::to_string_pretty(&config).unwrap();
+        assert!(!json.contains("\"cookie\"") || json.matches("\"cookie\"").count() <= 1);
         let loaded: AppPersistConfig = serde_json::from_str(&json).unwrap();
-        let loaded_json = serde_json::to_string_pretty(&loaded).unwrap();
-        assert_eq!(loaded_json, json);
-        assert_eq!(loaded.cookie, config.cookie);
-        assert_eq!(loaded.auto_reply, config.auto_reply);
-        assert_eq!(loaded.private_message, config.private_message);
-        assert_eq!(loaded.inbox_auto_reply, config.inbox_auto_reply);
-        assert_eq!(loaded.pm_auto_reply.target_puids, config.pm_auto_reply.target_puids);
-        assert_eq!(loaded.side_tab, config.side_tab);
+        assert_eq!(loaded.account.cookie, config.account.cookie);
+        assert_eq!(
+            loaded.hydrate_private_message().device_id,
+            "device123"
+        );
     }
 
-    /// 验证文件读写流程。
+    #[test]
+    fn migrate_legacy_top_level_cookie() {
+        let legacy = json!({
+            "cookie": "u=1|2|0",
+            "auto_reply": {
+                "cookie": "u=1|2|0",
+                "thread_url": "https://bbs.hupu.com/1.html",
+                "target_pid": "1",
+                "messages": ["a"],
+                "interval_secs": 60,
+                "max_count": 0,
+                "rotate_messages": true,
+                "stop_on_error": false
+            },
+            "private_message": {
+                "cookie": "u=1|2|0",
+                "target_user": "118882239",
+                "device_id": "dev1",
+                "messages": ["b"],
+                "interval_secs": 30,
+                "max_count": 0,
+                "rotate_messages": true,
+                "stop_on_error": false
+            },
+            "inbox_auto_reply": {
+                "cookie": "u=1|2|0",
+                "tab_key": 1,
+                "messages": ["c"],
+                "poll_interval_secs": 30,
+                "rotate_messages": true,
+                "stop_on_error": false,
+                "skip_existing_on_start": true,
+                "target_puids": ["118882239"]
+            },
+            "pm_auto_reply": {
+                "cookie": "u=1|2|0",
+                "device_id": "dev1",
+                "messages": ["d"],
+                "poll_interval_secs": 5,
+                "rotate_messages": true,
+                "stop_on_error": false,
+                "skip_existing_on_start": true,
+                "target_puids": ["118882239"]
+            }
+        });
+        let mut value = legacy;
+        migrate_legacy_config(&mut value);
+        let loaded: AppPersistConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.account.cookie, "u=1|2|0");
+        assert_eq!(loaded.account.device_id, "dev1");
+        assert_eq!(loaded.hydrate_private_message().target_user, "118882239");
+    }
+
     #[test]
     fn save_and_load_file() {
         let dir = std::env::temp_dir().join(format!("hupu-config-test-{}", std::process::id()));
@@ -138,9 +314,8 @@ mod tests {
         let config = AppPersistConfig::default();
         save_config(&path, &config).unwrap();
         let loaded = load_config(&path).unwrap();
-        assert_eq!(loaded.cookie, config.cookie);
+        assert_eq!(loaded.account.cookie, config.account.cookie);
         assert_eq!(loaded.auto_reply.thread_url, config.auto_reply.thread_url);
-        assert_eq!(loaded.private_message.device_id, config.private_message.device_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

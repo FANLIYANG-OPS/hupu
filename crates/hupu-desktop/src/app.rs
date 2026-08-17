@@ -23,14 +23,20 @@ use hupu_core::crawler::private_message_scheduler::PrivateMessageScheduler;
 use hupu_core::crawler::reply_scheduler::ReplyScheduler;
 use hupu_core::crawler::user::{fetch_user_profile, fetch_user_replies, parse_euid};
 use hupu_core::models::{
-    board_presets, now_str, parse_message_lines, parse_puid_lines, AutoReplyConfig, AutoReplyEvent, AutoReplyState,
-    CrawlConfig, CrawlEvent, CrawlState, InboxAutoReplyConfig, InboxAutoReplyEvent,
-    InboxAutoReplyState, PrivateMessageConfig, PrivateMessageEvent,
-    PrivateMessageState, PmAutoReplyConfig, PmAutoReplyEvent, PmAutoReplyState,
-    ThreadDetail, ThreadItem, UserProfile, UserQueryEvent,
-    UserQueryState, UserReplyRecord,
+    board_presets, now_str, parse_message_lines, parse_puid_lines, AccountConfig, AutoReplyConfig,
+    AutoReplyEvent, AutoReplyState, CrawlConfig, CrawlEvent, CrawlState, InboxAutoReplyConfig,
+    InboxAutoReplyEvent, InboxAutoReplyState, PrivateMessageConfig, PrivateMessageEvent,
+    PrivateMessageState, PmAutoReplyConfig, PmAutoReplyEvent, PmAutoReplyState, ThreadDetail,
+    ThreadItem, UserProfile, UserQueryEvent, UserQueryState, UserReplyRecord,
 };
 use hupu_core::persistence::{self, AppPersistConfig};
+
+use crate::ui::{
+    self, action_button_row, bottom_nav_frame, bottom_nav_item, centered_column, flat_section,
+    is_wide_layout, log_panel, multiline_field, outlined_button, outlined_button_sized,
+    primary_button, primary_button_sized, primary_top_frame, singleline_field, top_bar_button,
+    ON_PRIMARY, STATUS_ERROR, STATUS_OK, TEXT_MUTED,
+};
 
 /// 功能开关：抓取与用户回帖查询（UI 层屏蔽，底层逻辑保留）。
 const FEATURE_CRAWL: bool = false;
@@ -121,7 +127,9 @@ pub struct HupuCrawlerApp {
     reply_cancel: Arc<AtomicBool>,
     reply_event_rx: Option<mpsc::UnboundedReceiver<AutoReplyEvent>>,
 
-    // --- Cookie 门禁 ---
+    // --- Cookie 门禁 / 账号 ---
+    account: AccountConfig,
+    account_target_puids_text: String,
     cookie_input: String,
     cookie_ready: bool,
     cookie_error: String,
@@ -150,7 +158,6 @@ pub struct HupuCrawlerApp {
     // --- 私信监听自动回复 ---
     pm_ar_config: PmAutoReplyConfig,
     pm_ar_messages_text: String,
-    pm_ar_target_puids_text: String,
     pm_ar_state: PmAutoReplyState,
     pm_ar_sent: u32,
     pm_ar_wait_secs: u64,
@@ -160,7 +167,6 @@ pub struct HupuCrawlerApp {
     // --- 消息自动回复 ---
     inbox_config: InboxAutoReplyConfig,
     inbox_messages_text: String,
-    inbox_target_puids_text: String,
     inbox_state: InboxAutoReplyState,
     inbox_sent: u32,
     inbox_wait_secs: u64,
@@ -170,6 +176,13 @@ pub struct HupuCrawlerApp {
 
     /// 懒加载的 Tokio 运行时，供所有后台任务共用。
     runtime: Option<tokio::runtime::Runtime>,
+
+    /// 底部状态提示（与 Android 一致）。
+    status_message: String,
+    /// 配置 JSON 导入/导出弹窗。
+    show_config_json_dialog: bool,
+    config_json_text: String,
+    config_json_import_mode: bool,
 }
 
 impl Default for HupuCrawlerApp {
@@ -180,10 +193,10 @@ impl Default for HupuCrawlerApp {
         let pm_messages_text = pm_config.messages.join("\n");
         let pm_ar_config = PmAutoReplyConfig::default();
         let pm_ar_messages_text = pm_ar_config.messages.join("\n");
-        let pm_ar_target_puids_text = pm_ar_config.target_puids.join("\n");
         let inbox_config = InboxAutoReplyConfig::default();
         let inbox_messages_text = inbox_config.messages.join("\n");
-        let inbox_target_puids_text = inbox_config.target_puids.join("\n");
+        let account = AccountConfig::default();
+        let account_target_puids_text = account.target_puids.join("\n");
         Self {
             side_tab: default_side_tab(),
             config: CrawlConfig::default(),
@@ -209,6 +222,8 @@ impl Default for HupuCrawlerApp {
             reply_wait_secs: 0,
             reply_cancel: Arc::new(AtomicBool::new(false)),
             reply_event_rx: None,
+            account,
+            account_target_puids_text,
             cookie_input: String::new(),
             cookie_ready: false,
             cookie_error: String::new(),
@@ -231,7 +246,6 @@ impl Default for HupuCrawlerApp {
             pm_event_rx: None,
             pm_ar_config,
             pm_ar_messages_text,
-            pm_ar_target_puids_text,
             pm_ar_state: PmAutoReplyState::Idle,
             pm_ar_sent: 0,
             pm_ar_wait_secs: 0,
@@ -239,7 +253,6 @@ impl Default for HupuCrawlerApp {
             pm_ar_event_rx: None,
             inbox_config,
             inbox_messages_text,
-            inbox_target_puids_text,
             inbox_state: InboxAutoReplyState::Idle,
             inbox_sent: 0,
             inbox_wait_secs: 0,
@@ -247,6 +260,10 @@ impl Default for HupuCrawlerApp {
             inbox_cancel: Arc::new(AtomicBool::new(false)),
             inbox_event_rx: None,
             runtime: None,
+            status_message: String::new(),
+            show_config_json_dialog: false,
+            config_json_text: String::new(),
+            config_json_import_mode: true,
         }
     }
 }
@@ -255,6 +272,7 @@ impl HupuCrawlerApp {
     /// 初始化字体与默认状态；若存在默认配置文件则在日志中提示。
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
+        ui::setup_theme(&cc.egui_ctx);
         let mut app = Self::default();
         app.log_global("虎扑爬虫已启动，请先输入 Cookie。");
         if persistence::default_config_exists() {
@@ -266,18 +284,40 @@ impl HupuCrawlerApp {
         app
     }
 
+    /// 将 account 中的 Cookie/deviceId/PUID 注入各功能运行时配置。
+    fn sync_runtime_from_account(&mut self) {
+        let cookie = self.account.cookie.trim().to_string();
+        self.reply_config.cookie = cookie.clone();
+        self.pm_config.cookie = cookie.clone();
+        self.pm_ar_config.cookie = cookie.clone();
+        self.inbox_config.cookie = cookie.clone();
+        self.pm_config.device_id = self.account.device_id.clone();
+        self.pm_ar_config.device_id = self.account.device_id.clone();
+        let target = self
+            .account
+            .target_puids
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        self.pm_config.target_user = target;
+        self.pm_ar_config.target_puids = self.account.target_puids.clone();
+        self.inbox_config.target_puids = self.account.target_puids.clone();
+    }
+
     /// 校验并应用 Cookie，同步到各功能配置。
     fn confirm_cookie(&mut self) {
         self.cookie_error.clear();
-        match validate_hupu_cookie(&self.cookie_input) {
+        self.account.cookie = self.cookie_input.trim().to_string();
+        self.account.target_puids = parse_puid_lines(&self.account_target_puids_text);
+        match validate_hupu_cookie(&self.account.cookie) {
             Ok(()) => {
-                let cookie = self.cookie_input.trim().to_string();
-                self.reply_config.cookie = cookie.clone();
-                self.pm_config.cookie = cookie.clone();
-                self.pm_ar_config.cookie = cookie.clone();
-                self.inbox_config.cookie = cookie.clone();
+                self.sync_runtime_from_account();
                 self.cookie_ready = true;
-                self.log_global(&format!("[Cookie] 已设置 ({})", cookie_summary(&cookie)));
+                self.log_global(&format!(
+                    "[Cookie] 已设置 ({})",
+                    cookie_summary(&self.account.cookie)
+                ));
+                self.status_message = "账号配置有效，已进入应用".to_string();
             }
             Err(e) => self.cookie_error = e.to_string(),
         }
@@ -285,15 +325,79 @@ impl HupuCrawlerApp {
 
     /// 停止所有后台任务并返回 Cookie 输入界面。
     fn reset_cookie(&mut self) {
+        self.stop_all();
+        self.cookie_ready = false;
+        self.cookie_input = self.account.cookie.clone();
+        self.cookie_error.clear();
+        self.status_message.clear();
+        self.log_global("[账号] 返回账号配置");
+    }
+
+    fn stop_all(&mut self) {
         self.stop_crawl();
         self.stop_auto_reply();
         self.stop_private_message();
         self.stop_pm_auto_reply();
         self.stop_inbox_auto_reply();
-        self.cookie_ready = false;
-        self.cookie_input = self.reply_config.cookie.clone();
-        self.cookie_error.clear();
-        self.log_global("[Cookie] 请重新输入 Cookie");
+    }
+
+    fn start_current_task(&mut self) {
+        match self.side_tab {
+            SideTab::AutoReply => self.start_auto_reply(),
+            SideTab::PrivateMessage => self.start_private_message(),
+            SideTab::PmAutoReply => self.start_pm_auto_reply(),
+            _ => {}
+        }
+    }
+
+    fn stop_current_task(&mut self) {
+        match self.side_tab {
+            SideTab::AutoReply => self.stop_auto_reply(),
+            SideTab::PrivateMessage => self.stop_private_message(),
+            SideTab::PmAutoReply => self.stop_pm_auto_reply(),
+            _ => {}
+        }
+        self.status_message = "已请求停止".to_string();
+    }
+
+    fn save_config_quiet(&mut self) {
+        let path = persistence::default_config_path();
+        self.save_config_to_path(&path);
+        self.status_message = "配置已保存".to_string();
+    }
+
+    fn export_config_json(&mut self) {
+        let config = self.snapshot_persist_config();
+        match serde_json::to_string_pretty(&config) {
+            Ok(json) => {
+                self.config_json_text = json;
+                self.config_json_import_mode = false;
+                self.show_config_json_dialog = true;
+            }
+            Err(e) => self.status_message = format!("导出失败: {e}"),
+        }
+    }
+
+    fn import_config_json(&mut self) {
+        match serde_json::from_str::<AppPersistConfig>(&self.config_json_text) {
+            Ok(config) => {
+                self.apply_persist_config(config);
+                self.status_message = if self.cookie_ready {
+                    "配置导入成功".to_string()
+                } else {
+                    "配置已导入（Cookie 无效或未填写）".to_string()
+                };
+                self.show_config_json_dialog = false;
+            }
+            Err(e) => self.status_message = format!("导入失败: {e}"),
+        }
+    }
+
+    fn enter_with_default_config(&mut self) {
+        self.load_default_config();
+        if self.cookie_ready {
+            self.status_message = "已加载默认配置".to_string();
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -305,76 +409,63 @@ impl HupuCrawlerApp {
         self.reply_config.messages = parse_message_lines(&self.reply_messages_text);
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
         self.inbox_config.messages = parse_message_lines(&self.inbox_messages_text);
-        self.inbox_config.target_puids = parse_puid_lines(&self.inbox_target_puids_text);
         self.pm_ar_config.messages = parse_message_lines(&self.pm_ar_messages_text);
-        self.pm_ar_config.target_puids = parse_puid_lines(&self.pm_ar_target_puids_text);
 
-        let cookie = if self.cookie_ready {
-            self.reply_config.cookie.trim().to_string()
+        self.account.cookie = if self.cookie_ready {
+            self.account.cookie.trim().to_string()
         } else {
             self.cookie_input.trim().to_string()
         };
-
-        let mut auto_reply = self.reply_config.clone();
-        auto_reply.cookie = cookie.clone();
-        let mut private_message = self.pm_config.clone();
-        private_message.cookie = cookie.clone();
-        let mut inbox_auto_reply = self.inbox_config.clone();
-        inbox_auto_reply.cookie = cookie.clone();
-        let mut pm_auto_reply = self.pm_ar_config.clone();
-        pm_auto_reply.cookie = cookie.clone();
+        self.account.target_puids = parse_puid_lines(&self.account_target_puids_text);
 
         AppPersistConfig {
-            cookie,
-            auto_reply,
-            private_message,
-            inbox_auto_reply,
-            pm_auto_reply,
+            account: self.account.clone(),
+            auto_reply: self.reply_config.clone(),
+            private_message: self.pm_config.clone(),
+            inbox_auto_reply: self.inbox_config.clone(),
+            pm_auto_reply: self.pm_ar_config.clone(),
             side_tab: Some(side_tab_to_str(self.side_tab).to_string()),
         }
     }
 
     /// 从持久化配置恢复各字段；Cookie 有效则直接进入主界面。
     fn apply_persist_config(&mut self, config: AppPersistConfig) {
-        let cookie = config.cookie.trim().to_string();
-        self.cookie_input = cookie.clone();
+        self.account = config.account;
+        self.account_target_puids_text = self.account.target_puids.join("\n");
+        self.cookie_input = self.account.cookie.clone();
 
         self.reply_config = config.auto_reply;
-        self.reply_config.cookie = cookie.clone();
         self.reply_messages_text = self.reply_config.messages.join("\n");
 
         self.pm_config = config.private_message;
-        self.pm_config.cookie = cookie.clone();
         self.pm_messages_text = self.pm_config.messages.join("\n");
 
         self.inbox_config = config.inbox_auto_reply;
-        self.inbox_config.cookie = cookie.clone();
         self.inbox_messages_text = self.inbox_config.messages.join("\n");
-        self.inbox_target_puids_text = self.inbox_config.target_puids.join("\n");
 
         self.pm_ar_config = config.pm_auto_reply;
-        self.pm_ar_config.cookie = cookie.clone();
         self.pm_ar_messages_text = self.pm_ar_config.messages.join("\n");
-        self.pm_ar_target_puids_text = self.pm_ar_config.target_puids.join("\n");
+
+        self.sync_runtime_from_account();
 
         if let Some(tab) = config.side_tab {
             self.side_tab = parse_side_tab(&tab);
         }
         self.normalize_side_tab();
 
-        if cookie.is_empty() {
+        if self.account.cookie.is_empty() {
             self.cookie_ready = false;
             self.cookie_error.clear();
             return;
         }
 
-        match validate_hupu_cookie(&cookie) {
+        match validate_hupu_cookie(&self.account.cookie) {
             Ok(()) => {
                 self.cookie_ready = true;
                 self.cookie_error.clear();
                 self.log_global(&format!(
                     "[配置] Cookie 有效 ({})",
-                    cookie_summary(&cookie)
+                    cookie_summary(&self.account.cookie)
                 ));
             }
             Err(e) => {
@@ -457,119 +548,201 @@ impl HupuCrawlerApp {
         }
     }
 
-    /// Cookie 未就绪时显示的全屏门禁界面（含配置加载入口）。
-    fn render_cookie_gate(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.15);
-                ui.heading("请输入虎扑 Cookie");
-                ui.add_space(8.0);
-                ui.label("从浏览器开发者工具复制 Cookie 后粘贴到下方");
-                ui.label(
-                    egui::RichText::new("Chrome/Edge: F12 → Network → 任意 hupu.com 请求 → Request Headers → Cookie")
-                        .weak()
-                        .size(12.0),
-                );
-                ui.add_space(12.0);
-
-                ui.set_max_width(640.0);
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.show_cookie, "显示 Cookie");
-                });
-                const COOKIE_BOX_WIDTH: f32 = 640.0;
-                const COOKIE_BOX_HEIGHT: f32 = 160.0;
-                egui::ScrollArea::vertical()
-                    .id_salt("cookie_input_scroll")
-                    .max_width(COOKIE_BOX_WIDTH)
-                    .min_scrolled_height(COOKIE_BOX_HEIGHT)
-                    .max_height(COOKIE_BOX_HEIGHT)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_min_width(COOKIE_BOX_WIDTH - 12.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.cookie_input)
-                                .desired_width(COOKIE_BOX_WIDTH - 16.0)
-                                .hint_text("粘贴 Cookie…")
-                                .password(!self.show_cookie),
-                        );
-                    });
-
-                if !self.cookie_error.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(&self.cookie_error)
-                            .color(egui::Color32::from_rgb(220, 80, 80)),
-                    );
-                }
-
-                ui.add_space(12.0);
-                let can_confirm = !self.cookie_input.trim().is_empty();
+    fn render_config_json_section(&mut self, ui: &mut egui::Ui) {
+        flat_section(ui, "配置 JSON", |ui| {
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 8.0) / 2.0;
                 if ui
-                    .add_enabled(can_confirm, egui::Button::new("确认并进入"))
+                    .add(
+                        egui::Button::new(egui::RichText::new("导入").color(ON_PRIMARY))
+                            .fill(ui::PRIMARY)
+                            .min_size(egui::vec2(w, 36.0)),
+                    )
                     .clicked()
                 {
-                    self.confirm_cookie();
+                    self.config_json_text.clear();
+                    self.config_json_import_mode = true;
+                    self.show_config_json_dialog = true;
                 }
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("导出").color(ui::PRIMARY))
+                            .fill(egui::Color32::WHITE)
+                            .stroke(egui::Stroke::new(1.0_f32, ui::PRIMARY))
+                            .min_size(egui::vec2(w, 36.0)),
+                    )
+                    .clicked()
+                {
+                    self.export_config_json();
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button("选择配置文件…").clicked() {
+                    self.load_config_dialog();
+                }
+                if ui.button("保存到默认路径").clicked() {
+                    self.save_default_config();
+                    self.status_message = "已保存到默认路径".to_string();
+                }
+            });
+        });
+    }
 
-                ui.add_space(16.0);
-                ui.separator();
-                ui.label("或从配置文件恢复");
-                let default_path = persistence::default_config_path();
-                let has_default = persistence::default_config_exists();
-                if has_default {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "已检测到默认配置: {}",
-                            default_path.display()
-                        ))
-                        .color(egui::Color32::from_rgb(80, 160, 80))
-                        .size(12.0),
-                    );
-                } else {
-                    ui.label(
-                        egui::RichText::new(format!("默认路径: {}", default_path.display()))
-                            .weak()
-                            .size(11.0),
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(has_default, egui::Button::new("加载默认配置"))
-                        .clicked()
-                    {
-                        self.load_default_config();
-                    }
-                    if ui.button("选择文件…").clicked() {
-                        self.load_config_dialog();
-                    }
-                    if ui.button("保存到默认路径").clicked() {
-                        self.save_default_config();
-                    }
-                });
-                if self.cookie_ready {
-                    ui.add_space(8.0);
-                    ui.label(
-                        egui::RichText::new("配置已加载且 Cookie 有效，可直接进入主界面")
-                            .color(egui::Color32::from_rgb(80, 160, 80))
-                            .size(12.0),
-                    );
-                }
-
-                ui.add_space(8.0);
+    /// 账号配置页（对应 Android AccountScreen）。
+    fn render_account_screen(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("account_bar")
+            .frame(primary_top_frame())
+            .show(ctx, |ui| {
                 ui.label(
-                    egui::RichText::new("Cookie 等同登录凭证，请勿泄露。确认前无法使用其他功能。")
-                        .weak()
-                        .size(11.0),
+                    egui::RichText::new("账号配置")
+                        .color(ON_PRIMARY)
+                        .size(18.0)
+                        .strong(),
                 );
+            });
+
+        egui::TopBottomPanel::bottom("account_actions")
+            .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 12.0)))
+            .show(ctx, |ui| {
+                let wide = is_wide_layout(ui.available_width());
+                let gap = 8.0;
+                if wide {
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - gap) / 2.0;
+                        if primary_button_sized(
+                            ui,
+                            "使用默认配置进入",
+                            persistence::default_config_exists(),
+                            w,
+                        )
+                        .clicked()
+                        {
+                            self.enter_with_default_config();
+                        }
+                        if outlined_button_sized(ui, "进入应用", w).clicked()
+                            && !self.cookie_input.trim().is_empty()
+                        {
+                            self.confirm_cookie();
+                        }
+                    });
+                } else {
+                    ui.vertical(|ui| {
+                        if primary_button(ui, "使用默认配置进入", persistence::default_config_exists())
+                            .clicked()
+                        {
+                            self.enter_with_default_config();
+                        }
+                        ui.add_space(gap);
+                        if outlined_button(ui, "进入应用").clicked()
+                            && !self.cookie_input.trim().is_empty()
+                        {
+                            self.confirm_cookie();
+                        }
+                    });
+                }
+            });
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let panel_h = ui.available_height();
+            centered_column(ui, |ui, _width| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Cookie、deviceId、目标 PUID 在此统一配置，各功能页不再重复填写。",
+                            )
+                            .color(TEXT_MUTED)
+                            .size(13.0),
+                        );
+                        ui.add_space(8.0);
+
+                        let wide = is_wide_layout(ui.available_width());
+                        if wide {
+                            ui.horizontal_top(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width() * 0.5 - 6.0);
+                                    flat_section(ui, "Cookie", |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.checkbox(&mut self.show_cookie, "显示 Cookie");
+                                        });
+                                        multiline_field(ui, "Cookie", &mut self.cookie_input, 6);
+                                    });
+                                    flat_section(ui, "deviceId", |ui| {
+                                        multiline_field(ui, "deviceId", &mut self.account.device_id, 3);
+                                    });
+                                });
+                                ui.add_space(12.0);
+                                ui.vertical(|ui| {
+                                    flat_section(ui, "目标 PUID", |ui| {
+                                        multiline_field(
+                                            ui,
+                                            "每行一个，私信/监听共用",
+                                            &mut self.account_target_puids_text,
+                                            3,
+                                        );
+                                    });
+                                    self.render_config_json_section(ui);
+                                });
+                            });
+                        } else {
+                            flat_section(ui, "Cookie", |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.show_cookie, "显示 Cookie");
+                                });
+                                multiline_field(ui, "Cookie", &mut self.cookie_input, 4);
+                            });
+                            flat_section(ui, "deviceId", |ui| {
+                                multiline_field(ui, "deviceId", &mut self.account.device_id, 2);
+                            });
+                            flat_section(ui, "目标 PUID", |ui| {
+                                multiline_field(
+                                    ui,
+                                    "每行一个，私信/监听共用",
+                                    &mut self.account_target_puids_text,
+                                    2,
+                                );
+                            });
+                            self.render_config_json_section(ui);
+                        }
+
+                        if !self.cookie_error.is_empty() {
+                            ui.label(egui::RichText::new(&self.cookie_error).color(STATUS_ERROR));
+                        } else if !self.status_message.is_empty() {
+                            let color = if self.cookie_ready { STATUS_OK } else { TEXT_MUTED };
+                            ui.label(egui::RichText::new(&self.status_message).color(color));
+                        }
+                        ui.add_space(panel_h * 0.05);
+                    });
             });
         });
 
-        egui::TopBottomPanel::bottom("logs_gate")
-            .default_height(160.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                self.render_log_panel(ui, true);
-            });
+        if self.show_config_json_dialog {
+            egui::Window::new("配置 JSON")
+                .collapsible(false)
+                .resizable(true)
+                .default_size([480.0, 360.0])
+                .show(ctx, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.config_json_text)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(16)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if self.config_json_import_mode {
+                            if ui.button("导入").clicked() {
+                                self.import_config_json();
+                            }
+                        }
+                        if ui.button("关闭").clicked() {
+                            self.show_config_json_dialog = false;
+                        }
+                    });
+                });
+        }
     }
 
     /// 追加带时间戳的日志行，最多保留 500 条。
@@ -1229,14 +1402,19 @@ impl HupuCrawlerApp {
         if self.pm_state == PrivateMessageState::Running {
             return;
         }
-        self.pm_config.cookie = self.reply_config.cookie.clone();
+        self.account.target_puids = parse_puid_lines(&self.account_target_puids_text);
+        self.sync_runtime_from_account();
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
         if self.pm_config.cookie.trim().is_empty() {
-            self.log_pm("[私信] 请先填写 Cookie");
+            self.log_pm("[私信] 请先在账号配置填写 Cookie");
             return;
         }
         if self.pm_config.target_user.trim().is_empty() {
-            self.log_pm("[私信] 请填写目标用户 ID");
+            self.log_pm("[私信] 请先在账号配置填写目标 PUID");
+            return;
+        }
+        if self.pm_config.device_id.trim().is_empty() {
+            self.log_pm("[私信] 请先在账号配置填写 deviceId");
             return;
         }
         if self.pm_config.messages.is_empty() {
@@ -1272,14 +1450,15 @@ impl HupuCrawlerApp {
     }
 
     fn send_pm_once(&mut self) {
-        self.pm_config.cookie = self.reply_config.cookie.clone();
+        self.account.target_puids = parse_puid_lines(&self.account_target_puids_text);
+        self.sync_runtime_from_account();
         self.pm_config.messages = parse_message_lines(&self.pm_messages_text);
         if self.pm_config.cookie.trim().is_empty() || self.pm_config.messages.is_empty() {
             self.log_pm("[私信] Cookie 或内容为空");
             return;
         }
         if self.pm_config.target_user.trim().is_empty() {
-            self.log_pm("[私信] 请填写目标用户 ID");
+            self.log_pm("[私信] 请先在账号配置填写目标 PUID");
             return;
         }
         if self.pm_state == PrivateMessageState::Running {
@@ -1346,15 +1525,15 @@ impl HupuCrawlerApp {
         if self.inbox_state == InboxAutoReplyState::Running {
             return;
         }
-        self.inbox_config.cookie = self.reply_config.cookie.clone();
+        self.account.target_puids = parse_puid_lines(&self.account_target_puids_text);
+        self.sync_runtime_from_account();
         self.inbox_config.messages = parse_message_lines(&self.inbox_messages_text);
-        self.inbox_config.target_puids = parse_puid_lines(&self.inbox_target_puids_text);
         if self.inbox_config.cookie.trim().is_empty() {
-            self.log_inbox("[消息] 请先填写 Cookie");
+            self.log_inbox("[消息] 请先在账号配置填写 Cookie");
             return;
         }
         if self.inbox_config.target_puids.is_empty() {
-            self.log_inbox("[消息] 请填写至少一个目标 PUID");
+            self.log_inbox("[消息] 请先在账号配置填写目标 PUID");
             return;
         }
         if self.inbox_config.messages.is_empty() {
@@ -1400,18 +1579,15 @@ impl HupuCrawlerApp {
         if self.pm_ar_state == PmAutoReplyState::Running {
             return;
         }
-        self.pm_ar_config.cookie = self.reply_config.cookie.clone();
+        self.account.target_puids = parse_puid_lines(&self.account_target_puids_text);
+        self.sync_runtime_from_account();
         self.pm_ar_config.messages = parse_message_lines(&self.pm_ar_messages_text);
-        self.pm_ar_config.target_puids = parse_puid_lines(&self.pm_ar_target_puids_text);
-        if self.pm_ar_config.device_id.trim().is_empty() {
-            self.pm_ar_config.device_id = self.pm_config.device_id.clone();
-        }
         if self.pm_ar_config.cookie.trim().is_empty() {
-            self.log_pm_ar("[私信监听] 请先填写 Cookie");
+            self.log_pm_ar("[私信监听] 请先在账号配置填写 Cookie");
             return;
         }
         if self.pm_ar_config.target_puids.is_empty() {
-            self.log_pm_ar("[私信监听] 请填写至少一个监听 PUID");
+            self.log_pm_ar("[私信监听] 请先在账号配置填写目标 PUID");
             return;
         }
         if self.pm_ar_config.messages.is_empty() {
@@ -1419,7 +1595,7 @@ impl HupuCrawlerApp {
             return;
         }
         if self.pm_ar_config.device_id.trim().is_empty() {
-            self.log_pm_ar("[私信监听] 请填写 deviceId（可复用「私信」标签中的配置）");
+            self.log_pm_ar("[私信监听] 请先在账号配置填写 deviceId");
             return;
         }
         self.ensure_runtime();
@@ -1484,10 +1660,186 @@ impl HupuCrawlerApp {
     /// 若当前标签对应功能已屏蔽，则回退到默认标签。
     fn normalize_side_tab(&mut self) {
         match self.side_tab {
-            SideTab::Crawl if !FEATURE_CRAWL => self.side_tab = default_side_tab(),
-            SideTab::UserQuery if !FEATURE_USER_QUERY => self.side_tab = default_side_tab(),
+            SideTab::Crawl if !FEATURE_CRAWL => self.side_tab = SideTab::AutoReply,
+            SideTab::UserQuery if !FEATURE_USER_QUERY => self.side_tab = SideTab::AutoReply,
+            SideTab::InboxAutoReply => self.side_tab = SideTab::PmAutoReply,
             _ => {}
         }
+    }
+
+    fn side_tab_title(tab: SideTab) -> &'static str {
+        match tab {
+            SideTab::AutoReply => "自动回复",
+            SideTab::PrivateMessage => "私信",
+            SideTab::PmAutoReply => "私信监听",
+            _ => "功能",
+        }
+    }
+
+    fn interval_field(ui: &mut egui::Ui, label: &str, value: &mut u64) {
+        let mut text = value.to_string();
+        singleline_field(ui, label, &mut text);
+        if let Ok(v) = text.parse::<u64>() {
+            *value = v.max(1);
+        }
+    }
+
+    fn render_auto_reply_form(&mut self, ui: &mut egui::Ui) {
+        singleline_field(ui, "帖子 URL", &mut self.reply_config.thread_url);
+        singleline_field(ui, "目标 pid", &mut self.reply_config.target_pid);
+        multiline_field(ui, "回复内容（每行一条）", &mut self.reply_messages_text, 4);
+        Self::interval_field(ui, "间隔（秒）", &mut self.reply_config.interval_secs);
+    }
+
+    fn render_pm_form(&mut self, ui: &mut egui::Ui) {
+        multiline_field(ui, "私信内容（每行一条）", &mut self.pm_messages_text, 4);
+        Self::interval_field(ui, "间隔（秒）", &mut self.pm_config.interval_secs);
+    }
+
+    fn render_pm_ar_form(&mut self, ui: &mut egui::Ui) {
+        multiline_field(ui, "自动回复内容", &mut self.pm_ar_messages_text, 4);
+        Self::interval_field(ui, "轮询间隔（秒）", &mut self.pm_ar_config.poll_interval_secs);
+    }
+
+    /// 主界面（对应 Android MainScreen）。
+    fn render_main_screen(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("app_bar")
+            .frame(primary_top_frame())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("虎扑工具")
+                            .color(ON_PRIMARY)
+                            .size(18.0)
+                            .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if top_bar_button(ui, "账号").clicked() {
+                            self.reset_cookie();
+                        }
+                        if top_bar_button(ui, "全停").clicked() {
+                            self.stop_all();
+                            self.status_message = "已全部停止".to_string();
+                        }
+                        if top_bar_button(ui, "保存").clicked() {
+                            self.save_config_quiet();
+                        }
+                    });
+                });
+            });
+
+        egui::TopBottomPanel::bottom("bottom_nav")
+            .frame(bottom_nav_frame())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let tabs = [
+                        (SideTab::AutoReply, "自动回复"),
+                        (SideTab::PrivateMessage, "私信"),
+                        (SideTab::PmAutoReply, "私信监听"),
+                    ];
+                    let n = tabs.len() as f32;
+                    let gap = 4.0;
+                    let w = (ui.available_width() - gap * (n - 1.0)) / n;
+                    for (tab, label) in tabs {
+                        if bottom_nav_item(ui, label, self.side_tab == tab, w).clicked() {
+                            self.side_tab = tab;
+                        }
+                    }
+                });
+            });
+
+        let tab = self.side_tab;
+        let title = Self::side_tab_title(tab);
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let panel_size = ui.available_size();
+            let wide = is_wide_layout(panel_size.x);
+
+            if wide {
+                let left_w = (panel_size.x * 0.52).max(280.0);
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, panel_size.y),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(title).size(16.0).strong());
+                            ui.add_space(8.0);
+                            match tab {
+                                SideTab::AutoReply => self.render_auto_reply_form(ui),
+                                SideTab::PrivateMessage => self.render_pm_form(ui),
+                                SideTab::PmAutoReply => self.render_pm_ar_form(ui),
+                                _ => {}
+                            }
+                            ui.add_space(12.0);
+                            let (start, stop) = action_button_row(ui, "启动", "停止");
+                            if start {
+                                self.start_current_task();
+                                self.status_message = format!("{title} 已启动");
+                                self.save_config_quiet();
+                            }
+                            if stop {
+                                self.stop_current_task();
+                            }
+                            if !self.status_message.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(&self.status_message)
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        },
+                    );
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(12.0);
+                    let (log_title, logs) = self.current_log_panel_mut();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), panel_size.y),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            log_panel(ui, log_title, logs, panel_size.y - 24.0);
+                        },
+                    );
+                });
+            } else {
+                centered_column(ui, |ui, _| {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(title).size(16.0).strong());
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            match tab {
+                                SideTab::AutoReply => self.render_auto_reply_form(ui),
+                                SideTab::PrivateMessage => self.render_pm_form(ui),
+                                SideTab::PmAutoReply => self.render_pm_ar_form(ui),
+                                _ => {}
+                            }
+                            ui.add_space(12.0);
+                            let (start, stop) = action_button_row(ui, "启动", "停止");
+                            if start {
+                                self.start_current_task();
+                                self.status_message = format!("{title} 已启动");
+                                self.save_config_quiet();
+                            }
+                            if stop {
+                                self.stop_current_task();
+                            }
+                            if !self.status_message.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(&self.status_message)
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                            let (log_title, logs) = self.current_log_panel_mut();
+                            log_panel(ui, log_title, logs, panel_size.y * 0.35);
+                        });
+                });
+            }
+        });
     }
 
     fn render_side_panel(&mut self, ui: &mut egui::Ui) {
@@ -1731,31 +2083,9 @@ impl HupuCrawlerApp {
                 .size(11.0),
         );
         ui.label(
-            egui::RichText::new(cookie_summary(&self.reply_config.cookie))
+            egui::RichText::new(cookie_summary(&self.account.cookie))
                 .weak()
                 .size(11.0),
-        );
-
-        ui.horizontal(|ui| {
-            ui.label("目标用户:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.pm_config.target_user)
-                    .desired_width(ui.available_width() - 60.0)
-                    .hint_text("puid 或 https://my.hupu.com/euid"),
-            );
-        });
-        ui.label(
-            egui::RichText::new("支持 puid（默认 118882239）或个人主页 URL/euid")
-                .weak()
-                .size(11.0),
-        );
-
-        ui.label("deviceId:");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.pm_config.device_id)
-                .desired_width(f32::INFINITY)
-                .desired_rows(2)
-                .hint_text("WHJMrwNw1k/EZo0g...==1487582755342"),
         );
 
         ui.label("私信内容（每行一条，发送时行尾自动加序号防重复）:");
@@ -1861,23 +2191,11 @@ impl HupuCrawlerApp {
                 .size(11.0),
         );
 
-        ui.label("监听 PUID（每行一个，默认 118882239）:");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.pm_ar_target_puids_text)
-                .desired_width(f32::INFINITY)
-                .desired_rows(2)
-                .hint_text("118882239"),
+        ui.label(
+            egui::RichText::new("目标 PUID / deviceId 在账号配置页填写")
+                .weak()
+                .size(11.0),
         );
-
-        ui.label("deviceId（与发送私信相同）:");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.pm_ar_config.device_id)
-                .desired_width(f32::INFINITY)
-                .desired_rows(2),
-        );
-        if ui.button("从「私信」配置复制 deviceId").clicked() {
-            self.pm_ar_config.device_id = self.pm_config.device_id.clone();
-        }
 
         ui.label("自动回复内容（每行一条，行尾自动加序号）:");
         ui.add(
@@ -1955,14 +2273,6 @@ impl HupuCrawlerApp {
             ui.selectable_value(&mut self.inbox_config.tab_key, 2, "评论(2)");
             ui.selectable_value(&mut self.inbox_config.tab_key, 3, "亮了(3)");
         });
-
-        ui.label("目标 PUID（每行一个，仅对这些用户的新消息回帖）:");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.inbox_target_puids_text)
-                .desired_width(f32::INFINITY)
-                .desired_rows(2)
-                .hint_text("118882239"),
-        );
 
         ui.label("自动回复内容（每行一条）:");
         ui.add(
@@ -2177,7 +2487,7 @@ impl eframe::App for HupuCrawlerApp {
     /// 每帧调用：轮询事件 → 绘制面板 → 请求重绘。
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.cookie_ready {
-            self.render_cookie_gate(ctx);
+            self.render_account_screen(ctx);
             return;
         }
 
@@ -2193,87 +2503,7 @@ impl eframe::App for HupuCrawlerApp {
         self.poll_inbox_events(ctx);
 
         self.normalize_side_tab();
-
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("虎扑爬虫 Hupu Crawler");
-                let subtitle = [
-                    FEATURE_CRAWL.then_some("抓取"),
-                    Some("自动回复"),
-                    FEATURE_USER_QUERY.then_some("用户回帖"),
-                    Some("私信"),
-                    Some("私信监听"),
-                    Some("消息回复"),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
-                ui.label(egui::RichText::new(subtitle).weak().size(12.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("更换 Cookie").clicked() {
-                        self.reset_cookie();
-                    }
-                    if ui.button("保存配置").clicked() {
-                        self.save_config_dialog();
-                    }
-                    if ui.button("保存到默认").clicked() {
-                        self.save_default_config();
-                    }
-                    if ui.button("加载配置").clicked() {
-                        self.load_config_dialog();
-                    }
-                    if ui.button("加载默认").clicked() {
-                        self.load_default_config();
-                    }
-                    if ui.button("保存 Cookie").clicked() {
-                        self.save_cookie_to_file();
-                    }
-                    ui.label(
-                        egui::RichText::new(cookie_summary(&self.reply_config.cookie))
-                            .weak()
-                            .size(11.0),
-                    );
-                });
-            });
-        });
-
-        egui::SidePanel::left("config")
-            .default_width(360.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                self.render_side_panel(ui);
-            });
-
-        egui::TopBottomPanel::bottom("logs")
-            .default_height(200.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                self.render_log_panel(ui, false);
-            });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if FEATURE_USER_QUERY && self.side_tab == SideTab::UserQuery {
-                self.render_user_query_central(ui);
-            } else if self.side_tab == SideTab::PrivateMessage {
-                self.render_pm_central(ui);
-            } else if self.side_tab == SideTab::PmAutoReply {
-                self.render_pm_ar_central(ui);
-            } else if self.side_tab == SideTab::InboxAutoReply {
-                self.render_inbox_central(ui);
-            } else {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_min_width(ui.available_width() * 0.55);
-                        self.render_thread_list(ui);
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        self.render_detail_panel(ui);
-                    });
-                });
-            }
-        });
+        self.render_main_screen(ctx);
     }
 }
 

@@ -1,4 +1,2 @@
 # Keep JNI entry points
--keepclasseswithmembernames class com.hupu.crawler.HupuNative {
-    native <methods>;
-}
+# Kotlin 原生实现，无 JNI

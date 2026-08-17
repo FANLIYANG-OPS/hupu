@@ -170,9 +170,19 @@ pub enum UserQueryEvent {
     Error { message: String },
 }
 
+/// 账号级共享配置：Cookie、deviceId、目标 PUID（私信/监听共用）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AccountConfig {
+    pub cookie: String,
+    pub device_id: String,
+    #[serde(default)]
+    pub target_puids: Vec<String>,
+}
+
 /// 楼中楼自动回复配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutoReplyConfig {
+    #[serde(default, skip_serializing)]
     pub cookie: String,
     /// 目标帖子 URL。
     pub thread_url: String,
@@ -240,15 +250,18 @@ pub enum AutoReplyEvent {
 /// 私信发送配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PrivateMessageConfig {
+    #[serde(default, skip_serializing)]
     pub cookie: String,
-    /// 目标用户：puid 或 my.hupu.com 主页 URL。
+    /// 目标用户：puid 或 my.hupu.com 主页 URL（运行时从 account 注入）。
+    #[serde(default, skip_serializing)]
     pub target_user: String,
     pub messages: Vec<String>,
     pub interval_secs: u64,
     pub max_count: u32,
     pub rotate_messages: bool,
     pub stop_on_error: bool,
-    /// 虎扑 sendPm 接口必需的 deviceId。
+    /// 虎扑 sendPm 接口必需的 deviceId（运行时从 account 注入）。
+    #[serde(default, skip_serializing)]
     pub device_id: String,
 }
 
@@ -328,6 +341,7 @@ pub struct InboxMessage {
 /// 消息自动回复配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InboxAutoReplyConfig {
+    #[serde(default, skip_serializing)]
     pub cookie: String,
     /// 消息 tab：1=提到我的, 2=评论, 3=亮了。
     pub tab_key: u32,
@@ -338,7 +352,8 @@ pub struct InboxAutoReplyConfig {
     pub stop_on_error: bool,
     /// 启动时忽略当前 newList，仅回复之后的新消息。
     pub skip_existing_on_start: bool,
-    /// 只对这些 PUID 发来的新消息自动回复。
+    /// 只对这些 PUID 发来的新消息自动回复（运行时从 account 注入）。
+    #[serde(default, skip_serializing)]
     pub target_puids: Vec<String>,
 }
 
@@ -414,7 +429,9 @@ pub enum InboxAutoReplyEvent {
 /// 私信监听自动回复配置（可持久化）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PmAutoReplyConfig {
+    #[serde(default, skip_serializing)]
     pub cookie: String,
+    #[serde(default, skip_serializing)]
     pub device_id: String,
     pub messages: Vec<String>,
     /// 轮询间隔（秒），默认较短以实现尽快回复。
@@ -423,7 +440,8 @@ pub struct PmAutoReplyConfig {
     pub stop_on_error: bool,
     /// 启动时忽略当前已有私信，仅回复之后的新消息。
     pub skip_existing_on_start: bool,
-    /// 监听这些 PUID 发来的私信（默认 118882239）。
+    /// 监听这些 PUID 发来的私信（运行时从 account 注入）。
+    #[serde(default, skip_serializing)]
     pub target_puids: Vec<String>,
 }
 

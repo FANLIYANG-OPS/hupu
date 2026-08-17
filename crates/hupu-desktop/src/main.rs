@@ -6,6 +6,7 @@
 //! - 崩溃与启动日志写入 `hupu-crawler.log`（与 exe 同目录）
 
 mod app;
+mod ui;
 
 /// 应用入口。Windows 与 non-Windows 走不同渲染器选择逻辑。
 fn main() -> eframe::Result<()> {
@@ -123,13 +124,13 @@ fn run_with_renderer(renderer: eframe::Renderer) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         renderer,
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_inner_size([960.0, 720.0])
+            .with_min_inner_size([400.0, 500.0]),
         ..Default::default()
     };
 
     match eframe::run_native(
-        "虎扑爬虫 | Hupu Crawler",
+        "虎扑工具",
         options,
         Box::new(|cc| Ok(Box::new(app::HupuCrawlerApp::new(cc)))),
     ) {

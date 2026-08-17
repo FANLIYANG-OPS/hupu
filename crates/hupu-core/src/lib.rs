@@ -7,4 +7,7 @@ pub mod models;
 pub mod persistence;
 
 pub use models::*;
-pub use persistence::{AppPersistConfig, DEFAULT_CONFIG_PATH, default_config_exists, default_config_path, load_config, save_config};
+pub use persistence::{
+    AppPersistConfig, DEFAULT_CONFIG_PATH, default_config_exists, default_config_path, load_config,
+    save_config,
+};

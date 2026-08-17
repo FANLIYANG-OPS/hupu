@@ -1,0 +1,42 @@
+{
+  "account": {
+    "cookie": "smidV2=202606041107324314d6f9b1f656c434dc8e191fb5b9fa00096b99d60bab210; _c_WBKFRo=zi2piZQCaVIBqg387T5H9qILlFIWwJtX8YCbRmYf; _HUPUSSOID=5ef5d6c5-5375-494e-8ad4-cf518e1896a3; sensorsdata2015jssdkcross=%7B%22distinct_id%22%3A%2219e909a6d5e2f3-08964c8ddefd8a8-4c657b58-2073600-19e909a6d5f97f%22%2C%22first_id%22%3A%22%22%2C%22props%22%3A%7B%22%24latest_traffic_source_type%22%3A%22%E7%9B%B4%E6%8E%A5%E6%B5%81%E9%87%8F%22%2C%22%24latest_search_keyword%22%3A%22%E6%9C%AA%E5%8F%96%E5%88%B0%E5%80%BC_%E7%9B%B4%E6%8E%A5%E6%89%93%E5%BC%80%22%2C%22%24latest_referrer%22%3A%22%22%7D%2C%22%24device_id%22%3A%2219e909a6d5e2f3-08964c8ddefd8a8-4c657b58-2073600-19e909a6d5f97f%22%2C%22identities%22%3A%22eyIkaWRlbnRpdHlfYW5vbnltb3VzX2lkIjoiMTllOTA5YTZkNWUyZjMtMDg5NjRjOGRkZWZkOGE4LTRjNjU3YjU4LTIwNzM2MDAtMTllOTA5YTZkNWY5N2YiLCIkaWRlbnRpdHlfY29va2llX2lkIjoiMTllOTA5YWMyZjYxNGZjLTA2Yzk4NDNmYzU5MGU0LTRjNjU3YjU4LTIwNzM2MDAtMTllOTA5YWMyZjcxMzMyIn0%3D%22%2C%22history_login_id%22%3A%7B%22name%22%3A%22%22%2C%22value%22%3A%22%22%7D%7D; u=96113465|6JmO5omRSlIwMDY2OTg5NzEz|d061|a492bad95b1286165a819283357fa2f1|3d4cf8d3c51093b8|aHVwdV8wM2I5MWE1ZWE5ZjVkZWY4; us=d7e7d0e6fa2af94ca5c510a379377d69c15c52790e5e57ae9276f39e90ee94f1dff70a13090e1c29b70ed10736510e2c30dab5ec872e2a4816946d18dc8be7e3; _CLT=0d247f7b285c0769f7e176b222b402af; tfstk=gj8-LD66uxDk_lujBzmDKP0ZRRGmmmAPDLR_-9XuAKpvTpUurwblA66vFuXhZB6ppKX4x6_WKpepEKvdYbWhd9pHO3cmSVAyaw7BJA0iSKRjYKYRdJbCzZNcopYsSVAyNan56r0Mx6_f666CRg6WGq6VTk_CVzGAh6CaA89CRjhA96V7R9a7GZ11ww6BdwGvGt5CR_9CRjdf36M52vBbN94pm0Gx2mGLVtXXk_IRCInaRyHFNRX6NPaLJEKA2OgdHyaBk_dF5DrzWDX6bTjGAKg0ywdf9LIpoXqAihA2Ah9Iezf2jLYPm333LsxBZCjv8AadgIpykZYSt0AvJTI6PiFQRCdlOpsp0AUGwaxAXUKrT-OWITK1zBVtEII9DG5fcWE5rhAM8GTSyRWcb6pRvEc3DsxMgHtd4ZYMWh-gIOC3VjhYYkS5g8cWMXSoDrvFMOc-JkrF0j5AIjhYYkS5gsBiwXEUYilV.; Hm_lvt_b241fb65ecc2ccf4e7e3b9601c7a50de=1785990043,1786349877; Hm_lvt_4fac77ceccb0cd4ad5ef1be46d740615=1785990043,1786349877; ua=27074683; acw_tc=707c9f6817869290919498902eb86154e214acf0cdfd014d80170a8051dcd5; csrfToken=xpqukx-joyUxYbUInir1Lexv; Hm_lvt_ac423772552f47d0bb3ae6d55e13262c=1785899520,1786325345,1786929096; Hm_lpvt_ac423772552f47d0bb3ae6d55e13262c=1786929096; HMACCOUNT=84793757B1AB74AB",
+    "device_id": "WHJMrwNw1k/EZo0gudUaZBDxKw63yPtG9Bn3eZXMgySqkwZKC1ZyP6AVc1izrrF/+N2poP78Tl1GTeJ1wDh+C1MQxGJ5uZlpadCW1tldyDzmQI99+chXEigv2p6zV/btnYDPP9igVqiqcqUbzY0YY/GnSV1rme8Hx+iyRH3WEFC6IpgQItETPeLjf5CTNQRbgNsYK/pEaSkwVFG5KD9fUVRFOQB3sf95a/7ZonAxVOapZmHUPRjgTqtCB+luYU1FRNPHW5+RQujV9QaAioK5ItA==1487582755342",
+    "target_puids": [
+      "118882239"
+    ]
+  },
+  "auto_reply": {
+    "thread_url": "https://bbs.hupu.com/641054493-6.html",
+    "target_pid": "162332",
+    "messages": [
+      "急了"
+    ],
+    "interval_secs": 300,
+    "max_count": 0,
+    "rotate_messages": false,
+    "stop_on_error": true
+  },
+  "private_message": {
+    "messages": [
+      "还活着吗？没回去给你老冯上坟？",
+      "你老冯死了，赶紧去看看吧，路上骑慢点，别撞大运！",
+      "你老冯死了也不会去？你是不是死了啊",
+      "刚才你爹又斯了，你快点回来，你要是死了，我安排人给你们一家三口埋在一块"
+    ],
+    "interval_secs": 30,
+    "max_count": 0,
+    "rotate_messages": true,
+    "stop_on_error": false
+  },
+  "pm_auto_reply": {
+    "messages": [
+      "在吗？在吗？嘻嘻！！！你老冯死了呀，快回来"
+    ],
+    "poll_interval_secs": 5,
+    "rotate_messages": true,
+    "stop_on_error": false,
+    "skip_existing_on_start": true
+  },
+  "side_tab": "pm_auto_reply"
+}

@@ -10,19 +10,22 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.hupu.crawler.HupuNative
 import com.hupu.crawler.MainActivity
+import com.hupu.crawler.R
+import com.hupu.crawler.core.task.TaskManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
-/// 前台服务：保持 Rust 后台任务在 Android 6+ 上持续运行，并轮询事件。
+/// 前台服务：保持后台任务在 Android 6+ 上持续运行。
 class HupuForegroundService : Service() {
     private val scope = CoroutineScope(Dispatchers.Default)
-    private var pollJob: Job? = null
+    private var statusJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,39 +37,30 @@ class HupuForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                HupuNative.stopAll()
+                TaskManager.stopAll()
                 stopSelf()
                 return START_NOT_STICKY
             }
         }
 
         startForeground(NOTIFICATION_ID, buildNotification("虎扑工具运行中"))
-        startPolling()
+        startStatusWatcher()
         return START_STICKY
     }
 
     override fun onDestroy() {
-        pollJob?.cancel()
-        HupuNative.stopAll()
+        statusJob?.cancel()
+        TaskManager.stopAll()
         super.onDestroy()
     }
 
-    private fun startPolling() {
-        pollJob?.cancel()
-        pollJob = scope.launch {
+    private fun startStatusWatcher() {
+        statusJob?.cancel()
+        statusJob = scope.launch {
             while (isActive) {
-                val eventsJson = HupuNative.pollEvents()
-                EventBus.emit(eventsJson)
-                val status = HupuNative.taskStatusJson()
-                val running = status.contains("running")
-                updateNotification(
-                    if (running) "后台任务运行中" else "等待任务",
-                )
-                if (!running) {
-                    delay(2000)
-                } else {
-                    delay(500)
-                }
+                val running = TaskManager.isAnyRunning()
+                updateNotification(if (running) "后台任务运行中" else "等待任务")
+                delay(if (running) 500 else 2000)
             }
         }
     }
@@ -86,7 +80,7 @@ class HupuForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("虎扑工具")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentIntent(launchIntent)
             .setOngoing(true)
             .build()
@@ -126,7 +120,7 @@ class HupuForegroundService : Service() {
     }
 }
 
-/// 简单事件总线，Compose UI 订阅 Rust 轮询事件。
+/// 事件总线，Compose UI 订阅任务日志。
 object EventBus {
     private val listeners = mutableSetOf<(String) -> Unit>()
 
@@ -138,7 +132,29 @@ object EventBus {
         listeners.remove(listener)
     }
 
-    fun emit(json: String) {
+    fun log(panel: String, message: String) {
+        val arr = JSONArray()
+        arr.put(
+            JSONObject()
+                .put("kind", "log")
+                .put("panel", panel)
+                .put("message", message),
+        )
+        emit(arr.toString())
+    }
+
+    fun taskStopped(panel: String, sent: Int) {
+        val arr = JSONArray()
+        arr.put(
+            JSONObject()
+                .put("kind", "task_stopped")
+                .put("panel", panel)
+                .put("sent", sent),
+        )
+        emit(arr.toString())
+    }
+
+    private fun emit(json: String) {
         listeners.forEach { it(json) }
     }
 }
