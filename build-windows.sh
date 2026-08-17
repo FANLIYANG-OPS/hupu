@@ -18,7 +18,7 @@ build_cross() {
     fi
     rustup target add x86_64-pc-windows-gnu 2>/dev/null || true
     echo ">>> 使用 cross + Docker 交叉编译 Windows exe (GNU) ..."
-    cross build --release --target x86_64-pc-windows-gnu
+    cross build --release -p hupu-desktop --target x86_64-pc-windows-gnu
     OUT="target/x86_64-pc-windows-gnu/release/hupu-crawler.exe"
 }
 
@@ -33,7 +33,7 @@ build_msvc() {
     fi
     rustup target add x86_64-pc-windows-msvc 2>/dev/null || true
     echo ">>> 使用 cargo-xwin 交叉编译 Windows exe (MSVC) ..."
-    cargo xwin build --release --target x86_64-pc-windows-msvc
+    cargo xwin build --release -p hupu-desktop --target x86_64-pc-windows-msvc
     OUT="target/x86_64-pc-windows-msvc/release/hupu-crawler.exe"
 }
 
@@ -44,7 +44,7 @@ build_gnu() {
     fi
     rustup target add x86_64-pc-windows-gnu 2>/dev/null || true
     echo ">>> 使用本机 MinGW 交叉编译 Windows exe ..."
-    cargo build --release --target x86_64-pc-windows-gnu
+    cargo build --release -p hupu-desktop --target x86_64-pc-windows-gnu
     OUT="target/x86_64-pc-windows-gnu/release/hupu-crawler.exe"
 }
 

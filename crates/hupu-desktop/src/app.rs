@@ -14,15 +14,15 @@ use std::sync::{
 use eframe::egui;
 use tokio::sync::mpsc;
 
-use crate::crawler::client::{cookie_summary, validate_hupu_cookie, HupuClient};
-use crate::crawler::engine::CrawlEngine;
-use crate::crawler::inbox_auto_reply_scheduler::InboxAutoReplyScheduler;
-use crate::crawler::pm_auto_reply_scheduler::PmAutoReplyScheduler;
-use crate::crawler::private_message::{resolve_private_message_target, send_private_message, PrivateMessageSendError};
-use crate::crawler::private_message_scheduler::PrivateMessageScheduler;
-use crate::crawler::reply_scheduler::ReplyScheduler;
-use crate::crawler::user::{fetch_user_profile, fetch_user_replies, parse_euid};
-use crate::models::{
+use hupu_core::crawler::client::{cookie_summary, validate_hupu_cookie, HupuClient};
+use hupu_core::crawler::engine::CrawlEngine;
+use hupu_core::crawler::inbox_auto_reply_scheduler::InboxAutoReplyScheduler;
+use hupu_core::crawler::pm_auto_reply_scheduler::PmAutoReplyScheduler;
+use hupu_core::crawler::private_message::{resolve_private_message_target, send_private_message, PrivateMessageSendError};
+use hupu_core::crawler::private_message_scheduler::PrivateMessageScheduler;
+use hupu_core::crawler::reply_scheduler::ReplyScheduler;
+use hupu_core::crawler::user::{fetch_user_profile, fetch_user_replies, parse_euid};
+use hupu_core::models::{
     board_presets, now_str, parse_message_lines, parse_puid_lines, AutoReplyConfig, AutoReplyEvent, AutoReplyState,
     CrawlConfig, CrawlEvent, CrawlState, InboxAutoReplyConfig, InboxAutoReplyEvent,
     InboxAutoReplyState, PrivateMessageConfig, PrivateMessageEvent,
@@ -30,7 +30,7 @@ use crate::models::{
     ThreadDetail, ThreadItem, UserProfile, UserQueryEvent,
     UserQueryState, UserReplyRecord,
 };
-use crate::persistence::{self, AppPersistConfig};
+use hupu_core::persistence::{self, AppPersistConfig};
 
 /// 功能开关：抓取与用户回帖查询（UI 层屏蔽，底层逻辑保留）。
 const FEATURE_CRAWL: bool = false;
@@ -1186,8 +1186,8 @@ impl HupuCrawlerApp {
         let (tx, rx) = mpsc::unbounded_channel();
         self.reply_event_rx = Some(rx);
         self.runtime.as_ref().unwrap().spawn(async move {
-            use crate::crawler::client::HupuClient;
-            use crate::crawler::reply::{create_reply, fetch_thread_meta};
+            use hupu_core::crawler::client::HupuClient;
+            use hupu_core::crawler::reply::{create_reply, fetch_thread_meta};
             let _ = tx.send(AutoReplyEvent::Progress {
                 content: content.clone(),
                 message: "单次发送中…".to_string(),

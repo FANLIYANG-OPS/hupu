@@ -3,4 +3,6 @@
 linker = "x86_64-w64-mingw32-gcc"
 ar = "x86_64-w64-mingw32-ar"
 
+# Android NDK 链接器由 build-android.sh 通过 CC/AR 环境变量配置
+
 # MSVC 工具链由 cargo-xwin 提供，构建时使用: cargo xwin build --target x86_64-pc-windows-msvc

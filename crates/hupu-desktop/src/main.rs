@@ -6,9 +6,6 @@
 //! - 崩溃与启动日志写入 `hupu-crawler.log`（与 exe 同目录）
 
 mod app;
-mod crawler;
-mod models;
-mod persistence;
 
 /// 应用入口。Windows 与 non-Windows 走不同渲染器选择逻辑。
 fn main() -> eframe::Result<()> {
