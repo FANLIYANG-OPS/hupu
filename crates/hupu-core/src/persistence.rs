@@ -23,6 +23,8 @@ pub struct AppPersistConfig {
     pub account: AccountConfig,
     pub auto_reply: AutoReplyConfig,
     pub private_message: PrivateMessageConfig,
+    /// 已废弃的消息回复；导入时可省略，导出时不再写入。
+    #[serde(default, skip_serializing)]
     pub inbox_auto_reply: InboxAutoReplyConfig,
     #[serde(default)]
     pub pm_auto_reply: PmAutoReplyConfig,
@@ -302,6 +304,44 @@ mod tests {
         assert_eq!(loaded.account.cookie, "u=1|2|0");
         assert_eq!(loaded.account.device_id, "dev1");
         assert_eq!(loaded.hydrate_private_message().target_user, "118882239");
+    }
+
+    #[test]
+    fn import_without_inbox_auto_reply() {
+        let json = json!({
+            "account": {
+                "cookie": "u=1",
+                "device_id": "dev",
+                "target_puids": ["118882239"]
+            },
+            "auto_reply": {
+                "thread_url": "https://bbs.hupu.com/1.html",
+                "target_pid": "1",
+                "messages": ["a"],
+                "interval_secs": 60,
+                "max_count": 0,
+                "rotate_messages": true,
+                "stop_on_error": false
+            },
+            "private_message": {
+                "messages": ["b"],
+                "interval_secs": 30,
+                "max_count": 0,
+                "rotate_messages": true,
+                "stop_on_error": false
+            },
+            "pm_auto_reply": {
+                "messages": ["d"],
+                "poll_interval_secs": 5,
+                "rotate_messages": true,
+                "stop_on_error": false,
+                "skip_existing_on_start": true
+            },
+            "side_tab": "pm_auto_reply"
+        });
+        let loaded: AppPersistConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.side_tab.as_deref(), Some("pm_auto_reply"));
+        assert_eq!(loaded.hydrate_pm_auto_reply().messages, vec!["d"]);
     }
 
     #[test]

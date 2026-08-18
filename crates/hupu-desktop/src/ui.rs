@@ -3,7 +3,6 @@
 use eframe::egui::{self, Color32, Frame, Margin, RichText, Stroke, Ui, Vec2};
 
 pub const PRIMARY: Color32 = Color32::from_rgb(0, 137, 255);
-pub const PRIMARY_DARK: Color32 = Color32::from_rgb(0, 102, 204);
 pub const SURFACE_VARIANT: Color32 = Color32::from_rgb(245, 245, 245);
 pub const STATUS_OK: Color32 = Color32::from_rgb(46, 125, 50);
 pub const STATUS_ERROR: Color32 = Color32::from_rgb(198, 40, 40);
@@ -196,6 +195,57 @@ pub fn bottom_nav_item(ui: &mut Ui, label: &str, selected: bool, width: f32) -> 
             .stroke(Stroke::NONE)
             .min_size(Vec2::new(width, 40.0)),
     )
+}
+
+/// 配置 JSON 弹窗：文本区可滚动，底部按钮始终可见。
+pub fn config_json_dialog(
+    ctx: &egui::Context,
+    open: &mut bool,
+    text: &mut String,
+    import_mode: bool,
+    mut on_import: impl FnMut(),
+) {
+    if !*open {
+        return;
+    }
+    let screen = ctx.screen_rect();
+    let w = (screen.width() * 0.55).clamp(420.0, 900.0);
+    let h = (screen.height() * 0.75).clamp(320.0, 720.0);
+
+    let mut window_open = *open;
+    let mut request_close = false;
+    egui::Window::new("配置 JSON")
+        .open(&mut window_open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([w, h])
+        .show(ctx, |ui| {
+            let button_h = 44.0;
+            let scroll_h = (ui.available_height() - button_h).max(120.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false; 2])
+                .max_height(scroll_h)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if import_mode {
+                    if ui.button("导入").clicked() {
+                        on_import();
+                    }
+                }
+                if ui.button("关闭").clicked() {
+                    request_close = true;
+                }
+            });
+        });
+    *open = window_open && !request_close;
 }
 
 /// 运行日志区；`max_height` 随窗口高度自适应。

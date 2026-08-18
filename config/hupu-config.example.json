@@ -35,16 +35,5 @@
     "stop_on_error": false,
     "skip_existing_on_start": true
   },
-  "side_tab": "pm_auto_reply",
-  "inbox_auto_reply": {
-    "tab_key": 1,
-    "messages": [
-      "你好，看到你的消息了。",
-      "在的，有什么事吗？"
-    ],
-    "poll_interval_secs": 30,
-    "rotate_messages": true,
-    "stop_on_error": false,
-    "skip_existing_on_start": true
-  }
+  "side_tab": "pm_auto_reply"
 }

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 fun AccountScreen(vm: MainViewModel) {
     var showImportDialog by remember { mutableStateOf(false) }
     var importJsonText by remember { mutableStateOf("") }
+    var configJsonImportMode by remember { mutableStateOf(true) }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("账号配置") }) },
@@ -113,12 +114,17 @@ fun AccountScreen(vm: MainViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(onClick = { showImportDialog = true }, modifier = Modifier.weight(1f)) {
+                    Button(onClick = {
+                        importJsonText = ""
+                        configJsonImportMode = true
+                        showImportDialog = true
+                    }, modifier = Modifier.weight(1f)) {
                         Text("导入")
                     }
                     OutlinedButton(
                         onClick = {
                             importJsonText = vm.exportConfigJson()
+                            configJsonImportMode = false
                             showImportDialog = true
                         },
                         modifier = Modifier.weight(1f),
@@ -146,6 +152,7 @@ fun AccountScreen(vm: MainViewModel) {
                 showImportDialog = false
             },
             onCopy = { vm.copyToClipboard(importJsonText) },
+            importMode = configJsonImportMode,
         )
     }
 }
@@ -162,36 +169,6 @@ fun FlatSection(title: String, content: @Composable () -> Unit) {
         content()
         HorizontalDivider(modifier = Modifier.padding(top = 12.dp))
     }
-}
-
-@Composable
-private fun ConfigJsonDialog(
-    text: String,
-    onTextChange: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onImport: () -> Unit,
-    onCopy: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("配置 JSON") },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = onTextChange,
-                modifier = Modifier.fillMaxWidth().height(280.dp),
-                minLines = 12,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            )
-        },
-        confirmButton = { TextButton(onClick = onImport) { Text("导入") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = onCopy) { Text("复制") }
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
-        },
-    )
 }
 
 @Composable

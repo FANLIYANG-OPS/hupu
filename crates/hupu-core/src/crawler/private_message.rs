@@ -161,6 +161,41 @@ pub fn parse_login_puid(cookie: &str) -> Option<String> {
     })
 }
 
+/// 发送前/失败时的请求诊断摘要（不含完整 Cookie/deviceId）。
+pub fn format_send_pm_diagnostics(
+    client: &HupuClient,
+    target: &PrivateMessageTarget,
+    content: &str,
+    device_id: &str,
+    referer: &str,
+) -> String {
+    let cookie = client.cookie().unwrap_or("");
+    let has_csrf = extract_cookie_value(cookie, "csrfToken")
+        .filter(|v| !v.is_empty())
+        .is_some();
+    let login_puid = parse_login_puid(cookie).unwrap_or_else(|| "?".to_string());
+    format!(
+        "诊断: target_puid={}, login_puid={}, deviceId={} ({} 字符), csrfToken={}, referer={}, content_len={}",
+        target.puid,
+        login_puid,
+        mask_secret(device_id),
+        device_id.len(),
+        if has_csrf { "有" } else { "无" },
+        referer,
+        content.chars().count(),
+    )
+}
+
+fn mask_secret(s: &str) -> String {
+    if s.is_empty() {
+        return "缺失".to_string();
+    }
+    if s.len() <= 12 {
+        return "***".to_string();
+    }
+    format!("{}…{}", &s[..6], &s[s.len() - 4..])
+}
+
 /// 发送一条私信；内容经 [`finalize_pm_content`] 处理后提交。
 pub async fn send_private_message(
     client: &HupuClient,
@@ -200,16 +235,19 @@ pub async fn send_private_message(
         .unwrap_or_else(|| "https://my.hupu.com/personalMessage".to_string());
 
     let body = SendPmBody {
-        content: content.to_string(),
+        content: content.clone(),
         puid,
-        device_id,
+        device_id: device_id.clone(),
         allow_link: "1".to_string(),
     };
+
+    let diagnostics =
+        format_send_pm_diagnostics(client, target, &content, &device_id, &referer);
 
     let env: ApiEnvelope = client
         .post_json(SEND_PM_URL, &referer, &body)
         .await
-        .map_err(|e| PrivateMessageSendError::Other(e.to_string()))?;
+        .map_err(|e| PrivateMessageSendError::Other(format!("{e}; {diagnostics}")))?;
 
     if env.code != 1 && env.code != 200 {
         let internal = env.internal_code.unwrap_or_default();
@@ -218,7 +256,7 @@ pub async fn send_private_message(
             return Err(PrivateMessageSendError::Duplicate);
         }
         return Err(PrivateMessageSendError::Other(format!(
-            "发送私信失败: {msg} (internalCode={internal})"
+            "发送私信失败: {msg} (internalCode={internal}); {diagnostics}"
         )));
     }
 

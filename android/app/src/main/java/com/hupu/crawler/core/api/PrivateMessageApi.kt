@@ -103,10 +103,15 @@ object PrivateMessageApi {
             .put("deviceId", resolvedDeviceId)
             .put("allowLink", "1")
 
+        val diagnostics =
+            "诊断: target_puid=${target.puid}, deviceId=${maskSecret(resolvedDeviceId)} (${resolvedDeviceId.length} 字符), " +
+                "csrfToken=${if (CookieUtils.extractValue(client.cookie.orEmpty(), "csrfToken").isNullOrBlank()) "无" else "有"}, " +
+                "referer=$referer, content_len=${finalContent.length}"
+
         val env = try {
             client.postJson(SEND_PM_URL, referer, body)
         } catch (e: Exception) {
-            throw PrivateMessageSendError.Other(e.message ?: e.toString())
+            throw PrivateMessageSendError.Other("${e.message}; $diagnostics")
         }
 
         val code = env.optInt("code")
@@ -116,7 +121,7 @@ object PrivateMessageApi {
             if (internal == "PC060001" || msg.contains("重复发送")) {
                 throw PrivateMessageSendError.Duplicate
             }
-            throw PrivateMessageSendError.Other("发送私信失败: $msg (internalCode=$internal)")
+            throw PrivateMessageSendError.Other("发送私信失败: $msg (internalCode=$internal); $diagnostics")
         }
 
         val data = env.optJSONObject("data")
@@ -131,6 +136,12 @@ object PrivateMessageApi {
     }
 
     enum class TargetKind { PUID, EUID }
+
+    private fun maskSecret(s: String): String = when {
+        s.isEmpty() -> "缺失"
+        s.length <= 12 -> "***"
+        else -> "${s.take(6)}…${s.takeLast(4)}"
+    }
 }
 
 data class UserProfile(

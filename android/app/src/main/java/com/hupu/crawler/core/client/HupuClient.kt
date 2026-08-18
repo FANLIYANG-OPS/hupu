@@ -73,9 +73,21 @@ class HupuClient private constructor(val cookie: String?) {
                     builder.header("csrfToken", csrf)
                 }
             }
-            val resp = http.newCall(builder.build()).execute()
+            val resp = try {
+                http.newCall(builder.build()).execute()
+            } catch (e: Exception) {
+                throw Exception("POST 请求发送失败 ($url): ${e.message}", e)
+            }
             val text = resp.body?.string() ?: ""
-            if (!resp.isSuccessful) error("HTTP ${resp.code}: $text")
-            JSONObject(text)
+            if (!resp.isSuccessful) {
+                val snippet = if (text.length > 800) text.take(800) + "…(${text.length} 字符)" else text
+                error("POST HTTP ${resp.code} ($url): $snippet")
+            }
+            try {
+                JSONObject(text)
+            } catch (e: Exception) {
+                val snippet = if (text.length > 800) text.take(800) + "…(${text.length} 字符)" else text
+                error("POST JSON 解析失败 ($url): ${e.message}; body=$snippet")
+            }
         }
 }

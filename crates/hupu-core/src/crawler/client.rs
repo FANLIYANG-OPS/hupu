@@ -145,13 +145,24 @@ impl HupuClient {
             .headers(headers)
             .send()
             .await
-            .with_context(|| format!("GET 失败: {url}"))?;
+            .map_err(|e| anyhow::anyhow!("GET 请求发送失败 ({url}): {}", format_error_chain(&e)))?;
         let status = resp.status();
-        let text = resp.text().await.context("读取响应失败")?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| anyhow::anyhow!("GET 响应读取失败 ({url}, HTTP {status}): {}", format_error_chain(&e)))?;
         if !status.is_success() {
-            anyhow::bail!("HTTP {status}: {text}");
+            anyhow::bail!(
+                "GET HTTP {status} ({url}): {}",
+                truncate_for_log(&text, 800)
+            );
         }
-        serde_json::from_str(&text).with_context(|| format!("解析 JSON 失败: {text}"))
+        serde_json::from_str(&text).map_err(|e| {
+            anyhow::anyhow!(
+                "GET JSON 解析失败 ({url}): {e}; body={}",
+                truncate_for_log(&text, 800)
+            )
+        })
     }
 
     /// POST JSON 请求体并解析响应。
@@ -169,17 +180,47 @@ impl HupuClient {
             .json(body)
             .send()
             .await
-            .with_context(|| format!("POST 失败: {url}"))?;
+            .map_err(|e| anyhow::anyhow!("POST 请求发送失败 ({url}): {}", format_error_chain(&e)))?;
 
         let status = resp.status();
-        let text = resp.text().await.context("读取响应失败")?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| anyhow::anyhow!("POST 响应读取失败 ({url}, HTTP {status}): {}", format_error_chain(&e)))?;
         if !status.is_success() {
-            anyhow::bail!("HTTP {status}: {text}");
+            anyhow::bail!(
+                "POST HTTP {status} ({url}): {}",
+                truncate_for_log(&text, 800)
+            );
         }
-        serde_json::from_str(&text).with_context(|| format!("解析 JSON 失败: {text}"))
+        serde_json::from_str(&text).map_err(|e| {
+            anyhow::anyhow!(
+                "POST JSON 解析失败 ({url}): {e}; body={}",
+                truncate_for_log(&text, 800)
+            )
+        })
     }
 }
 
+/// 将错误链格式化为可读字符串（用于日志）。
+fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut src = err.source();
+    while let Some(e) = src {
+        parts.push(e.to_string());
+        src = e.source();
+    }
+    parts.join(" → ")
+}
+
+/// 截断过长文本，避免日志刷屏。
+fn truncate_for_log(text: &str, max_len: usize) -> String {
+    if text.chars().count() <= max_len {
+        return text.to_string();
+    }
+    let truncated: String = text.chars().take(max_len).collect();
+    format!("{truncated}…({} 字符)", text.chars().count())
+}
 /// 从 Cookie 字符串中提取指定键的值（如 `csrfToken`、`deviceId`）。
 pub fn extract_cookie_value(cookie: &str, name: &str) -> Option<String> {
     cookie.split(';').find_map(|part| {

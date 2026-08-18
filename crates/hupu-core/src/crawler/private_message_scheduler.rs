@@ -10,7 +10,8 @@ use tokio::sync::mpsc;
 
 use crate::crawler::client::HupuClient;
 use crate::crawler::private_message::{
-    resolve_private_message_target, send_private_message, PrivateMessageSendError,
+    format_send_pm_diagnostics, resolve_device_id, resolve_private_message_target,
+    send_private_message, PrivateMessageSendError,
 };
 use crate::models::{PrivateMessageConfig, PrivateMessageEvent};
 
@@ -71,6 +72,25 @@ impl PrivateMessageScheduler {
             let _ = tx.send(PrivateMessageEvent::Progress {
                 content: content.clone(),
                 message: format!("正在发送第 {} 条私信…", sent + 1),
+            });
+
+            let referer = target
+                .euid
+                .as_deref()
+                .map(|e| format!("https://my.hupu.com/{e}"))
+                .unwrap_or_else(|| "https://my.hupu.com/personalMessage".to_string());
+            let device_id = resolve_device_id(&config.device_id, client.cookie());
+            let preview_content = if content.chars().count() > 40 {
+                format!("{}…", content.chars().take(40).collect::<String>())
+            } else {
+                content.clone()
+            };
+            let _ = tx.send(PrivateMessageEvent::Progress {
+                content: preview_content,
+                message: format!(
+                    "请求 sendPm: {}",
+                    format_send_pm_diagnostics(&client, &target, &content, &device_id, &referer)
+                ),
             });
 
             match send_private_message(&client, &target, &content, &config.device_id).await {
